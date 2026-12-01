@@ -43,6 +43,7 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
   },
   SettingsManager: { create: mockSettingsManagerCreate },
   createAgentSession: mockCreateAgentSession,
+  createCodemodeExtension: () => () => undefined,
   createEventBus: mockCreateEventBus,
   DefaultResourceLoader: class {
     constructor(opts: Record<string, unknown>) {
@@ -135,13 +136,16 @@ describe('createPiRuntimeSession', () => {
     expect(mockBindExtensions).toHaveBeenCalledOnce();
   });
 
-  it('turns Pi compaction off so orcd background compaction is the only compactor', async () => {
+  it('turns Pi compaction off and enables codemode on top of the default tools', async () => {
     const { createPiRuntimeSession } = await import('../pi-runtime');
 
     await createPiRuntimeSession({ cwd: '/repo', providerId: 'anthropic', modelId: 'm' });
 
     expect(mockSettingsManagerCreate).toHaveBeenCalledWith('/repo', '/home/ryan/.pi/agent');
-    expect(mockApplyOverrides).toHaveBeenCalledWith({ compaction: { enabled: false } });
+    expect(mockApplyOverrides).toHaveBeenCalledWith({
+      compaction: { enabled: false },
+      defaultTools: ['+codemode'],
+    });
   });
 
   it('gives each session an isolated policy loader and cleans legacy agent files without creating .pi', async () => {
@@ -169,7 +173,8 @@ describe('createPiRuntimeSession', () => {
       expect(mockCreateEventBus).toHaveBeenCalledTimes(2);
       const loaderOptions = mockDefaultResourceLoader.mock.calls.map(([opts]) => opts);
       expect(loaderOptions[0].eventBus).not.toBe(loaderOptions[1].eventBus);
-      expect(loaderOptions[0].extensionFactories).toHaveLength(1);
+      expect(loaderOptions[0].extensionFactories).not.toBe(loaderOptions[1].extensionFactories);
+      for (const opts of loaderOptions) expect(opts.extensionFactories).toHaveLength(2);
       expect(mockCreateAgentSession).toHaveBeenCalledWith(
         expect.objectContaining({
           resourceLoader: expect.any(Object),

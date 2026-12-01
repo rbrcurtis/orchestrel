@@ -12,6 +12,7 @@ import {
   SettingsManager,
   convertToLlm,
   createAgentSession,
+  createCodemodeExtension,
   createEventBus,
   findCutPoint,
   generateSummary,
@@ -404,6 +405,7 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
     // appendSystemPrompt) is used because that option's entries are file paths.
     ...(prefsBlock ? { appendSystemPromptOverride: (base: string[]) => [...base, prefsBlock] } : {}),
     extensionFactories: [
+      createCodemodeExtension(),
       createOrchestrelSubagentPolicyExtension(policy, {
         onDecision: ({ agentType, decision }) => {
           if ('model' in decision)
@@ -423,11 +425,8 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
       : SessionManager.create(opts.cwd, undefined, { id: requestedSessionId });
   }
 
-  // orcd owns compaction (see maybeStartBgc). Pi's threshold and overflow
-  // compactor would race the background compactor and can splice a cut the other
-  // has already superseded, so turn it off and leave BGC as the only compactor.
   const settingsManager = SettingsManager.create(opts.cwd, agentDir);
-  settingsManager.applyOverrides({ compaction: { enabled: false } });
+  settingsManager.applyOverrides({ compaction: { enabled: false }, defaultTools: ['+codemode'] });
 
   const result = await createAgentSession({
     cwd: opts.cwd,
