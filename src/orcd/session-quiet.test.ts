@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'vitest';
 import { QUIET_MS, waitForQuiet } from './session';
 
 /** A fake clock + scripted streaming timeline: streaming for the listed poll indices. */

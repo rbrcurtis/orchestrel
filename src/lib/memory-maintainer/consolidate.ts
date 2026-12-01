@@ -1,5 +1,5 @@
 import type { Api, Message, Model, Tool, ToolCall, ToolResultMessage, ThinkingLevel } from '@earendil-works/pi-ai';
-import { Type } from '@earendil-works/pi-ai';
+import { Type } from 'typebox';
 import { getAgentDir, ModelRegistry, ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ProviderConfig as ProviderConfigInput } from '@earendil-works/pi-coding-agent';
 import type { OrchestrelConfig, ModelDef, ProviderDef } from '../../shared/config';
