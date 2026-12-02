@@ -35,6 +35,8 @@ vi.mock('@earendil-works/pi-coding-agent', () => ({
   SessionManager: { create: () => ({}), open: () => ({}), list: vi.fn(async () => []) },
   SettingsManager: { create: () => ({ applyOverrides: () => undefined }) },
   createCodemodeExtension: () => () => undefined,
+  createMcpExtension: () => () => undefined,
+  createToolSearchExtension: () => () => undefined,
   createEventBus: () => ({}),
   DefaultResourceLoader: class {
     async reload() {}

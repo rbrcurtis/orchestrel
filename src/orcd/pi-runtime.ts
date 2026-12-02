@@ -14,6 +14,8 @@ import {
   createAgentSession,
   createCodemodeExtension,
   createEventBus,
+  createMcpExtension,
+  createToolSearchExtension,
   findCutPoint,
   generateSummary,
   getAgentDir,
@@ -39,6 +41,11 @@ import type { ProviderAliases } from '../shared/subagent-policy';
 // Pi's model registry requires an apiKey when models are defined, but the
 // endpoint ignores it — so any non-empty value works.
 const ANONYMOUS_API_KEY = 'anonymous';
+const SUPERSEDED_EXTENSION_DIRS = ['pi-mcp-adapter'];
+
+function isSupersededExtension(path: string): boolean {
+  return SUPERSEDED_EXTENSION_DIRS.some((dir) => path.includes(dir));
+}
 
 type RuntimeProvider = {
   type: ProviderType;
@@ -406,6 +413,8 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
     ...(prefsBlock ? { appendSystemPromptOverride: (base: string[]) => [...base, prefsBlock] } : {}),
     extensionFactories: [
       createCodemodeExtension(),
+      createMcpExtension(),
+      createToolSearchExtension(),
       createOrchestrelSubagentPolicyExtension(policy, {
         onDecision: ({ agentType, decision }) => {
           if ('model' in decision)
@@ -413,6 +422,10 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
         },
       }),
     ],
+    extensionsOverride: (base) => ({
+      ...base,
+      extensions: base.extensions.filter((extension) => !isSupersededExtension(extension.path)),
+    }),
   });
   await resourceLoader.reload();
 
@@ -426,7 +439,7 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
   }
 
   const settingsManager = SettingsManager.create(opts.cwd, agentDir);
-  settingsManager.applyOverrides({ compaction: { enabled: false }, defaultTools: ['+codemode'] });
+  settingsManager.applyOverrides({ compaction: { enabled: false }, defaultTools: ['+codemode', '+tool_search'] });
 
   const result = await createAgentSession({
     cwd: opts.cwd,
