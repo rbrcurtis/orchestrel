@@ -30,6 +30,22 @@ export interface ModelDef {
 
 export type ProviderType = 'anthropic' | 'bedrock' | 'google' | 'openai';
 
+function parseHeaders(
+  providerId: string,
+  raw: unknown,
+  env: Record<string, string | undefined>,
+): Record<string, string> {
+  if (typeof raw !== 'object' || raw == null || Array.isArray(raw)) {
+    throw new Error(`config: provider "${providerId}" headers must be a map of header names to values`);
+  }
+  return Object.fromEntries(
+    Object.entries(raw as Record<string, unknown>).map(([name, value]) => [
+      name,
+      resolveEnvVars(String(value), env),
+    ]),
+  );
+}
+
 function parseOpenRouterRouting(
   providerId: string,
   alias: string,
@@ -92,6 +108,8 @@ export interface ProviderDef {
   oauth?: string;
   region?: string;
   profile?: string;
+  /** Extra request headers sent with every call to this provider. */
+  headers?: Record<string, string>;
   models: Record<string, ModelDef>;
   /** Runtime subagent model tiers, resolved by the Orchestrel policy extension. */
   aliases?: ProviderAliases;
@@ -226,6 +244,7 @@ export function parseConfig(yamlStr: string, env: Record<string, string | undefi
       ...(p.oauth ? { oauth: String(p.oauth) } : {}),
       ...(p.region ? { region: resolveEnvVars(String(p.region), env) } : {}),
       ...(p.profile ? { profile: resolveEnvVars(String(p.profile), env) } : {}),
+      ...(p.headers != null ? { headers: parseHeaders(id, p.headers, env) } : {}),
       models,
       ...(aliases ? { aliases } : {}),
       ...(agents ? { agents } : {}),

@@ -176,7 +176,7 @@ describe('createPiRuntimeSession', () => {
       const loaderOptions = mockDefaultResourceLoader.mock.calls.map(([opts]) => opts);
       expect(loaderOptions[0].eventBus).not.toBe(loaderOptions[1].eventBus);
       expect(loaderOptions[0].extensionFactories).not.toBe(loaderOptions[1].extensionFactories);
-      for (const opts of loaderOptions) expect(opts.extensionFactories).toHaveLength(4);
+      for (const opts of loaderOptions) expect(opts.extensionFactories).toHaveLength(5);
       expect(mockCreateAgentSession).toHaveBeenCalledWith(
         expect.objectContaining({
           resourceLoader: expect.any(Object),

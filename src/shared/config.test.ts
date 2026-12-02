@@ -161,3 +161,42 @@ describe('defaultUser config', () => {
     expect(cfg.defaultUser).toBeUndefined();
   });
 });
+
+describe('provider headers', () => {
+  beforeEach(() => resetConfigCache());
+
+  it('keeps provider headers and resolves env vars in them', () => {
+    const cfg = parseConfig(
+      `
+providers:
+  opencode:
+    baseUrl: https://opencode.ai/inference/go/openai/v1
+    apiKey: k
+    headers:
+      x-opencode-session: fixed-session
+      x-org: \${OPENCODE_ORG}
+    models:
+      flash: { modelID: deepseek-v4.1-flash }
+`,
+      { OPENCODE_ORG: 'acme' },
+    );
+    expect(cfg.providers.opencode.headers).toEqual({
+      'x-opencode-session': 'fixed-session',
+      'x-org': 'acme',
+    });
+  });
+
+  it('leaves headers unset when the provider has none', () => {
+    const cfg = parseConfig(
+      `providers:\n  max:\n    models:\n      a: { modelID: m }\n`,
+      {},
+    );
+    expect(cfg.providers.max.headers).toBeUndefined();
+  });
+
+  it('throws when headers is not a map', () => {
+    expect(() =>
+      parseConfig(`providers:\n  bad:\n    headers: [a]\n    models:\n      a: { modelID: m }\n`, {}),
+    ).toThrow('headers');
+  });
+});

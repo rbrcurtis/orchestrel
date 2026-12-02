@@ -29,13 +29,13 @@ import type {
   ProviderConfig as ProviderConfigInput,
 } from '@earendil-works/pi-coding-agent';
 import type { AnthropicMessagesCompat, Api, Model } from '@earendil-works/pi-ai';
-import type { ModelDef, ProviderType } from '../shared/config';
+import type { ModelDef, ProviderDef, ProviderType } from '../shared/config';
 import { providerApi } from '../shared/provider-api';
 import { buildSubagentPolicy, cleanupManagedSubagentFiles } from '../shared/subagent-policy';
 import type { OrcdAuthor } from '../shared/orcd-protocol';
 import { createOrchestrelSubagentPolicyExtension } from '../pi-extensions/orchestrel-subagent-policy';
+import { createProviderHeadersExtension, type ProviderHeaders } from '../pi-extensions/provider-headers';
 import { expandInlineCommands } from './inline-commands';
-import type { ProviderAliases } from '../shared/subagent-policy';
 
 // Placeholder for providers without credentials (e.g. local oMLX endpoints).
 // Pi's model registry requires an apiKey when models are defined, but the
@@ -47,17 +47,7 @@ function isSupersededExtension(path: string): boolean {
   return SUPERSEDED_EXTENSION_DIRS.some((dir) => path.includes(dir));
 }
 
-type RuntimeProvider = {
-  type: ProviderType;
-  label?: string;
-  baseUrl: string;
-  apiKey: string;
-  authToken?: string;
-  oauth?: string;
-  models: Record<string, ModelDef>;
-  aliases?: ProviderAliases;
-  agents?: Record<string, string>;
-};
+type RuntimeProvider = ProviderDef & { type: ProviderType; baseUrl: string; apiKey: string };
 
 export interface CreatePiRuntimeSessionOpts {
   cwd: string;
@@ -299,6 +289,15 @@ function modelForThinkingMode(model: Model<Api>, adaptive: boolean): Model<Api> 
   };
 }
 
+function providerHeaders(opts: CreatePiRuntimeSessionOpts): ProviderHeaders {
+  const providers = { ...opts.providers, ...(opts.provider ? { [opts.providerId]: opts.provider } : {}) };
+  return Object.fromEntries(
+    Object.entries(providers)
+      .filter(([, provider]) => provider?.headers && Object.keys(provider.headers).length > 0)
+      .map(([id, provider]) => [id, provider!.headers!]),
+  );
+}
+
 function usesBuiltInProvider(provider: NonNullable<CreatePiRuntimeSessionOpts['provider']>): boolean {
   if (provider.oauth) return false;
   return provider.type === 'anthropic' && !provider.baseUrl && !provider.apiKey && !provider.authToken;
@@ -413,6 +412,7 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
     ...(prefsBlock ? { appendSystemPromptOverride: (base: string[]) => [...base, prefsBlock] } : {}),
     extensionFactories: [
       createCodemodeExtension(),
+      createProviderHeadersExtension(providerHeaders(opts)),
       createMcpExtension(),
       createToolSearchExtension(),
       createOrchestrelSubagentPolicyExtension(policy, {

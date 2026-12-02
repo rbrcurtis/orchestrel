@@ -253,6 +253,32 @@ providers:
     }
   }, 30000);
 
+  it('syncs an openai-type provider to models.json as openai-completions', async () => {
+    const yaml = await readFile(configPath, 'utf8');
+    await writeFile(
+      configPath,
+      yaml.replace(
+        '  trackable:\n',
+        `  opencode:
+    type: openai
+    baseUrl: https://opencode.ai/inference/go/openai/v1
+    apiKey: go-key
+    models:
+      flash: { label: Flash, modelID: deepseek-v4.1-flash, contextWindow: 1000000 }
+  trackable:\n`,
+      ),
+    );
+    const cwd = await mkdtemp(join(tmpdir(), 'orc-openai-cwd-'));
+    try {
+      await runOrcSpawn(['opencode', 'flash'], cwd);
+      const models = JSON.parse(await readFile(join(dir, 'pi-agent', 'models.json'), 'utf8'));
+      expect(models.providers.opencode.api).toBe('openai-completions');
+      expect(models.providers.opencode.models[0].api).toBe('openai-completions');
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  }, 30000);
+
   async function withDefaultThinking(level: string) {
     const yaml = await readFile(configPath, 'utf8');
     await writeFile(

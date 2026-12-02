@@ -458,6 +458,12 @@ function rejectConflictingArgs(passthroughArgs) {
   }
 }
 
+const PROVIDER_API = {
+  bedrock: 'bedrock-converse-stream',
+  google: 'google-generative-ai',
+  openai: 'openai-completions',
+};
+
 function getAgentDir() {
   const envDir = process.env.PI_CODING_AGENT_DIR;
   if (envDir) {
@@ -476,11 +482,7 @@ function syncModelsJson(config, adaptiveProviderId) {
   const providers = {};
   for (const [id, provider] of Object.entries(config.providers)) {
     if (!provider.baseUrl) continue;
-    const api = provider.type === 'bedrock'
-      ? 'bedrock-converse-stream'
-      : provider.type === 'google'
-        ? 'google-generative-ai'
-        : 'anthropic-messages';
+    const api = PROVIDER_API[provider.type] ?? 'anthropic-messages';
     const apiKey = provider.apiKey || provider.authToken;
     providers[id] = {
       name: provider.label ?? id,
