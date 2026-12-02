@@ -902,16 +902,18 @@ export class SessionStore {
           page = (await this.ws().emit('session:history-page', { cardId, page: {} })) as
             TranscriptHistoryPage | undefined;
         }
-        if (page && page.sessionId === sessionId && !stale()) {
+        if (page && page.sessionId === sessionId) {
           const confirmed = page;
+          const records = page.records.map((record) => record.message);
+          // The window is paging state, not display state: a live message landing
+          // mid-request used to discard it, and the card fell back to the unpaged
+          // whole-transcript load with no cursor, so scrolling up never asked again.
           runInAction(() => this.historyPages.set(cardId, confirmed));
-          // Ingest either way: this page is the window older pages extend, and the
-          // live replica repaints its own newest window over it on the next tick.
-          this.ingestHistory(
-            cardId,
-            page.records.map((record) => record.message),
-            page.sessionStart,
-          );
+          this.historyMessages.set(cardId, records);
+          // Ingest only when current: the live replica repaints its own newest
+          // window over this one on the next tick, and a newer streamed message
+          // must not be replaced by a window that started before it arrived.
+          if (!stale()) this.ingestHistory(cardId, records, page.sessionStart);
           if (scope && (!valid || cached?.revision !== page.revision)) {
             await writeTranscriptPage(
               scope,

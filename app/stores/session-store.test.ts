@@ -614,6 +614,48 @@ describe('SessionStore history loading', () => {
     expect(contents).toEqual(['two', 'three']);
   });
 
+  // A card that is not running still receives messages, and one landing while the
+  // page request is in flight used to turn the page away and leave the card with no
+  // cursor: hasOlderHistory stayed false, so scrolling up never asked again.
+  it('keeps the paging cursor when a message lands during the page request', async () => {
+    const latest = historyPage({
+      sessionId: 'sess-cursor',
+      records: [
+        { id: 'id2', message: userHistory('id2', 'two') },
+        { id: 'id3', message: userHistory('id3', 'three') },
+      ],
+      before: 'id2',
+      after: 'id3',
+      hasOlder: true,
+    });
+    const store = new SessionStore();
+    const emit = vi.fn(async (event: string) => {
+      if (event !== 'session:history-page') return { messages: [userHistory('id9', 'nine')] };
+      store.ingestSdkMessage(7, { type: 'result', subtype: 'success' } as SdkMessage);
+      return latest;
+    });
+    store.setWs({ emit } as unknown as WsClient);
+    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-cursor' });
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed' as const,
+      sessionId: 'sess-cursor',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+
+    await store.loadHistory(7, 'sess-cursor');
+
+    expect(store.hasOlderHistory(7)).toBe(true);
+    expect(emit).not.toHaveBeenCalledWith('session:load', expect.anything());
+    await store.loadOlderHistory(7);
+    expect(emit).toHaveBeenCalledWith('session:history-page', {
+      cardId: 7,
+      page: { before: 'id2', revision: 'r1' },
+    });
+  });
+
   // orcd answers a cursor it can replay with the missed events and no snapshot.
   // Those events arrive while the request is in flight, so dropping them would
   // leave a hole where a snapshot should not have been needed.
