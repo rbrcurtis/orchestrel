@@ -656,6 +656,67 @@ describe('SessionStore history loading', () => {
     });
   });
 
+  // Paged history and the live window own different regions: a repaint used to clear
+  // the accumulator and render the replica window alone, so pages a reader had
+  // scrolled up into vanished on the next live tick (measured on card 3931: 191 rows
+  // collapsing back to 58).
+  it('keeps paged history when a live repaint lands', async () => {
+    const snapshot = {
+      cursor: { streamId: 'stream-1', sequence: 1 },
+      state: {
+        baseline: [
+          {
+            entryId: 'live-b',
+            entry: { id: 'live-b', type: 'message' },
+            messages: [{ role: 'assistant', model: 'test-model', content: [{ type: 'text', text: 'live' }] }],
+          },
+        ],
+        baselineThrough: 0,
+        overlay: [],
+        events: [],
+      },
+    };
+    const store = new SessionStore();
+    const emit = vi.fn(async (event: string) =>
+      event === 'session:transcript' ? { snapshot, replayed: false } : undefined,
+    );
+    store.setWs({ emit } as unknown as WsClient);
+    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-paint' });
+    store.handleAgentStatus({
+      cardId: 7,
+      active: true,
+      status: 'running' as const,
+      sessionId: 'sess-paint',
+      promptsSent: 1,
+      turnsCompleted: 0,
+    });
+    store.addViewer(7);
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.getSession(7)?.historyLoaded).toBe(true));
+
+    store.ingestHistory(7, [userHistory('a:0', 'one'), userHistory('live-b:0', 'overlap')]);
+    const rows = () =>
+      store
+        .getSession(7)!
+        .accumulator.conversation.filter((entry) => entry.kind === 'user')
+        .map((entry) => (entry.kind === 'user' ? entry.content : ''));
+    expect(rows()).toEqual(['one']);
+    const painted = store.getSession(7)!.accumulator.conversation.length;
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 2 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.diagStats().paints).toBeGreaterThan(0));
+
+    expect(rows()).toEqual(['one']);
+    expect(store.getSession(7)!.accumulator.conversation).toHaveLength(painted);
+  });
+
   // orcd answers a cursor it can replay with the missed events and no snapshot.
   // Those events arrive while the request is in flight, so dropping them would
   // leave a hole where a snapshot should not have been needed.

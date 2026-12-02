@@ -616,4 +616,16 @@ export class MessageAccumulator {
     this.historyPendingResultTimestamp = undefined;
     this.historyTurnCount = 0;
   }
+
+  // Drop the rows a live repaint appended, keeping the history window above them, so
+  // the next paint appends the newest window again instead of rebuilding the whole
+  // transcript. Rows before the boundary are left untouched; the turn counters are
+  // reset because the appended turn is about to be rendered from scratch.
+  trimTo(rows: number): void {
+    if (this.conversation.length <= rows) return;
+    this.conversation = this.conversation.slice(0, rows);
+    this.currentBlocks = [];
+    this.historyPendingResultTimestamp = undefined;
+    this.historyTurnCount = 0;
+  }
 }

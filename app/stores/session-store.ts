@@ -11,7 +11,7 @@ import type {
   TranscriptState,
 } from '../../src/shared/transcript-sync';
 import type { TranscriptSnapshotMessage } from '../../src/shared/orcd-protocol';
-import { renderTranscriptSnapshot } from '../lib/transcript-display';
+import { appendTranscriptLive, historyBeforeLive, renderTranscriptHistory } from '../lib/transcript-display';
 import { MessageAccumulator } from '../lib/message-accumulator';
 import { readTranscriptPage, writeTranscriptPage, type TranscriptCacheScope } from '../lib/transcript-cache';
 import type { TranscriptHistoryPage, TranscriptSessionStart } from '../../src/shared/transcript-history';
@@ -83,7 +83,11 @@ export class SessionStore {
   private _ws: WsClient | null = null;
   private cacheScopes = new Map<number, TranscriptCacheScope>();
   private historyPages = new Map<number, TranscriptHistoryPage>();
-  private historyMessages = new Map<number, unknown[]>();
+  private historyMessages = new Map<number, HistoryMessage[]>();
+  // Rows the history window occupies at the top of the transcript. A live repaint
+  // trims back to this boundary and appends the newest window, so paged history
+  // survives a paint and the paint stays O(live window) instead of O(everything).
+  private historyRows = new Map<number, number>();
   private messageVersions = new Map<number, number>();
   // Live user messages the SERVER has broadcast per card (the prompt echo the
   // backend emits once it has accepted a prompt — after the session message or
@@ -159,7 +163,8 @@ export class SessionStore {
         const session = this.sessions.get(cardId);
         if (!replica || !session) return;
         replica.trimVisible();
-        renderTranscriptSnapshot(session.accumulator, replica.displayState());
+        session.accumulator.trimTo(this.historyRows.get(cardId) ?? 0);
+        appendTranscriptLive(session.accumulator, replica.displayState());
         session.historyLoaded = true;
       });
       this.paintCostMs = this.paintCostMs
@@ -288,6 +293,7 @@ export class SessionStore {
       this.sessions.delete(cardId);
       this.historyPages.delete(cardId);
       this.historyMessages.delete(cardId);
+      this.historyRows.delete(cardId);
       this.messageVersions.set(cardId, (this.messageVersions.get(cardId) ?? 0) + 1);
     }
     if (!previous || JSON.stringify(previous) !== JSON.stringify(scope)) {
@@ -302,6 +308,7 @@ export class SessionStore {
     this.cacheScopes.clear();
     this.historyPages.clear();
     this.historyMessages.clear();
+    this.historyRows.clear();
     this.sessions.clear();
     this.subscribedCards.clear();
     for (const [id, version] of this.messageVersions) this.messageVersions.set(id, version + 1);
@@ -415,6 +422,7 @@ export class SessionStore {
       | 'paintCostMs'
       | 'cacheStats'
       | 'lastLiveWrite'
+      | 'historyRows'
     >(this, {
       stopIntervals: false,
       loadingCards: false,
@@ -431,6 +439,7 @@ export class SessionStore {
       paintCostMs: false,
       cacheStats: false,
       lastLiveWrite: false,
+      historyRows: false,
     });
   }
 
@@ -463,6 +472,7 @@ export class SessionStore {
     this.sessions.delete(cardId);
     this.historyPages.delete(cardId);
     this.historyMessages.delete(cardId);
+    this.historyRows.delete(cardId);
     this.replicas.delete(cardId);
     this.subscribedCards.delete(cardId);
   }
@@ -489,6 +499,7 @@ export class SessionStore {
     this.sessions.delete(cardId);
     this.historyPages.delete(cardId);
     this.historyMessages.delete(cardId);
+    this.historyRows.delete(cardId);
     this.replicas.delete(cardId);
     this.liveBuffers.delete(cardId);
     this.pendingLoads.delete(cardId);
@@ -639,17 +650,23 @@ export class SessionStore {
   // sessionStart rides along with a history page: record 0 is outside the window, so
   // the transcript would otherwise open mid-session with no start divider.
   ingestHistory(cardId: number, messages: unknown[], sessionStart?: TranscriptSessionStart): void {
-    this.historyMessages.set(cardId, messages);
+    const history = messages as HistoryMessage[];
+    this.historyMessages.set(cardId, history);
     runInAction(() => {
       const s = this.getOrCreate(cardId);
-      s.accumulator.clear();
-      for (const msg of messages) {
-        s.accumulator.handleHistoryMessage(msg as HistoryMessage);
-      }
-      s.accumulator.flushHistory();
+      this.renderHistory(cardId, s, history);
       if (sessionStart) s.sessionStart = sessionStart;
       s.historyLoaded = true;
     });
+  }
+
+  // The transcript is the history window with the live window below it. Paging older
+  // history and the live replica own different regions, and either can arrive first,
+  // so both are composed here rather than each path clearing the other.
+  private renderHistory(cardId: number, s: SessionState, history: HistoryMessage[]): void {
+    const live = this.replicas.get(cardId)?.displayState();
+    this.historyRows.set(cardId, renderTranscriptHistory(s.accumulator, historyBeforeLive(history, live)));
+    if (live) appendTranscriptLive(s.accumulator, live);
   }
 
   clearConversation(cardId: number): void {
@@ -657,6 +674,7 @@ export class SessionStore {
     if (!s) return;
     s.accumulator.clear();
     this.historyMessages.delete(cardId);
+    this.historyRows.delete(cardId);
     s.historyLoaded = false;
     s.contextTokens = null;
     s.contextWindow = null;
@@ -909,7 +927,7 @@ export class SessionStore {
           // mid-request used to discard it, and the card fell back to the unpaged
           // whole-transcript load with no cursor, so scrolling up never asked again.
           runInAction(() => this.historyPages.set(cardId, confirmed));
-          this.historyMessages.set(cardId, records);
+          this.historyMessages.set(cardId, records as HistoryMessage[]);
           // Ingest only when current: the live replica repaints its own newest
           // window over this one on the next tick, and a newer streamed message
           // must not be replaced by a window that started before it arrived.
