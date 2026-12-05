@@ -1,6 +1,3 @@
-// Cache confirmed transcript pages, never live deltas. Page data and its revision
-// are committed together so interrupted writes cannot advertise missing records.
-// Keys include the authenticated account, node, and effective session.
 export interface TranscriptCacheScope {
   userId: number;
   nodeName: string;
@@ -11,6 +8,7 @@ export interface TranscriptCachePage {
   anchor: string;
   revision: string;
   records: unknown[];
+  sessionId?: string;
 }
 
 interface StoredPage extends TranscriptCachePage {
@@ -28,9 +26,7 @@ function database(): Promise<IDBDatabase> {
   opening ??= new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
-      const pages = request.result.createObjectStore('pages', { keyPath: 'id' });
-      pages.createIndex('scope', 'scope');
-      pages.createIndex('accessed', 'accessed');
+      request.result.createObjectStore('pages', { keyPath: 'id' });
       request.result.createObjectStore('metadata', { keyPath: 'id' });
     };
     request.onerror = () => reject(request.error);
@@ -68,14 +64,23 @@ export async function readTranscriptPage(
       request.onsuccess = () => {
         const page = request.result as StoredPage | undefined;
         if (!page) return;
-        if (!Array.isArray(page.records) || typeof page.revision !== 'string') {
+        if (
+          !Array.isArray(page.records) ||
+          typeof page.revision !== 'string' ||
+          (page.sessionId !== undefined && page.sessionId !== scope.sessionId)
+        ) {
           store.delete(page.id);
           return;
         }
         const accessed = Date.now();
         store.put({ ...page, accessed });
         tx.objectStore('metadata').put({ id: page.id, scope: page.scope, bytes: page.bytes, accessed });
-        result = { anchor: page.anchor, revision: page.revision, records: page.records };
+        result = {
+          anchor: page.anchor,
+          revision: page.revision,
+          records: page.records,
+          ...(page.sessionId !== undefined ? { sessionId: page.sessionId } : {}),
+        };
       };
       tx.oncomplete = () => resolve(result);
       tx.onerror = () => reject(tx.error);
@@ -87,8 +92,6 @@ export async function readTranscriptPage(
   }
 }
 
-// expectedRevision is the version the caller read. A stale response from another
-// tab cannot overwrite a newer page. null means the page must not exist yet.
 export async function writeTranscriptPage(
   scope: TranscriptCacheScope,
   page: TranscriptCachePage,
@@ -117,7 +120,6 @@ export async function writeTranscriptPage(
       request.onsuccess = () => {
         const previous = request.result as StoredPage | undefined;
         if ((previous?.revision ?? null) !== expectedRevision) return;
-        // Scan metadata with a cursor instead of loading all cached transcripts.
         let total = record.bytes;
         const sizes: Array<{ id: string; scope: string; bytes: number; accessed: number }> = [];
         const cursor = tx.objectStore('metadata').openCursor();
@@ -162,30 +164,5 @@ export async function writeTranscriptPage(
   } catch (err) {
     console.warn('[transcript-cache] write failed', err);
     return false;
-  }
-}
-
-export async function deleteTranscriptCache(scope: TranscriptCacheScope): Promise<void> {
-  try {
-    const db = await database();
-    await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(['pages', 'metadata'], 'readwrite');
-      const cursor = tx
-        .objectStore('pages')
-        .index('scope')
-        .openKeyCursor(IDBKeyRange.only(scopeKey(scope)));
-      cursor.onsuccess = () => {
-        const item = cursor.result;
-        if (!item) return;
-        tx.objectStore('pages').delete(item.primaryKey);
-        tx.objectStore('metadata').delete(item.primaryKey);
-        item.continue();
-      };
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    });
-  } catch (err) {
-    console.warn('[transcript-cache] delete failed', err);
   }
 }

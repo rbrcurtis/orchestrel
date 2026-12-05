@@ -13,7 +13,6 @@ import { formatEntryTime } from '~/lib/entry-time';
 
 const URL_RE = /https?:\/\/[^\s<>"')\]]+/g;
 
-// Correct per-model pricing in USD per million tokens
 const MODEL_PRICING: Record<string, { input: number; output: number; cacheWrite: number; cacheRead: number }> = {
   'claude-sonnet-4-6': { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
   'claude-opus-4-6': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
@@ -110,18 +109,11 @@ function mdComponents(linkColor: string): Components {
         {children}
       </a>
     ),
-    // Inline code only. Fenced ``` blocks are rendered by the `pre` override
-    // below, so every code block renders identically regardless of language.
     code: ({ children, ...rest }) => (
       <code className="bg-elevated rounded px-1 py-0.5 text-xs" {...rest}>
         {linkifyChildren(children, linkColor)}
       </code>
     ),
-    // All fenced code blocks render the same way: no-wrapping `whitespace-pre`
-    // inside a horizontal ScrollArea so ASCII diagrams and wide code keep their
-    // alignment and scroll instead of wrapping. We read the raw text from the
-    // hast node so language and detection logic are unnecessary. ScrollArea
-    // avoids native scrollbars per UI rules.
     pre: ({ node }) => (
       <ScrollArea className="bg-elevated rounded text-xs my-2 max-w-full">
         <pre className="px-3 py-2 whitespace-pre">
@@ -191,8 +183,6 @@ function CopyableRow({ children, copyText }: { children: React.ReactNode; copyTe
   );
 }
 
-// --- Thinking block ---
-
 function ThinkingBlock({ thinking }: { thinking: string }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -213,8 +203,6 @@ function ThinkingBlock({ thinking }: { thinking: string }) {
   );
 }
 
-// --- Props ---
-
 type Props = {
   entry: ConversationEntry;
   index: number;
@@ -228,16 +216,6 @@ export const MessageBlock = memo(
         return <BlocksEntry blocks={entry.blocks} accentColor={accentColor} />;
       case 'result':
         return <TurnEndBlock data={entry.data} timestamp={entry.timestamp} />;
-      case 'tool_activity':
-        return (
-          <div className="py-1 min-w-0 overflow-hidden">
-            <ToolUseBlock
-              name={entry.data.name}
-              input={entry.data.input as Record<string, unknown>}
-              output={entry.data.result}
-            />
-          </div>
-        );
       case 'turn_started': {
         const time = formatEntryTime(entry.timestamp);
         return (
@@ -289,8 +267,6 @@ export const MessageBlock = memo(
   }),
 );
 
-// --- Blocks entry: renders each ContentBlock ---
-
 function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentColor?: string | null }) {
   return (
     <>
@@ -341,8 +317,6 @@ function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentCo
   );
 }
 
-// --- Text block ---
-
 function TextBlock({ content, accentColor }: { content: string; accentColor?: string | null }) {
   const linkColor = accentColor || 'var(--neon-cyan)';
   return (
@@ -356,16 +330,12 @@ function TextBlock({ content, accentColor }: { content: string; accentColor?: st
   );
 }
 
-// --- Turn end block ---
-
 function TurnEndBlock({ data, timestamp }: { data: TurnResult; timestamp?: number }) {
   const isSuccess = data.subtype === 'success' || data.subtype === 'error_max_turns';
   const cost = data.modelUsage ? calcCostFromModelUsage(data.modelUsage, data.costUsd) : data.costUsd;
   const durationSec = data.durationMs != null ? (data.durationMs / 1000).toFixed(1) : null;
   const time = formatEntryTime(timestamp);
 
-  // An errored turn previously rendered as the neutral "Turn complete" divider,
-  // hiding the provider's failure reason. Surface the actual message instead.
   if (!isSuccess) {
     const detail = data.errorMessage?.trim() || data.subtype || 'unknown error';
     return (
@@ -394,12 +364,9 @@ function TurnEndBlock({ data, timestamp }: { data: TurnResult; timestamp?: numbe
   );
 }
 
-// --- User block ---
-
 function UserBlock({ content, accentColor }: { content: string; accentColor?: string | null }) {
   if (!content) return null;
 
-  // Extract file attachments from prompt prefix
   const fileMatch = content.match(
     /^I've attached the following files for you to review\. Use the Read tool to read them:\n((?:- .+\n)+)\n([\s\S]*)$/,
   );
@@ -416,7 +383,6 @@ function UserBlock({ content, accentColor }: { content: string; accentColor?: st
   }
 
   const accentVar = accentColor || 'var(--neon-cyan)';
-  // Collapse multi-line or long prompts behind a first-line preview
   const collapsible = displayText.includes('\n') || displayText.length > 100;
   const firstLine = displayText.split(/\r?\n/, 1)[0];
   const [expanded, setExpanded] = useState(false);

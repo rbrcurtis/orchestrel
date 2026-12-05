@@ -8,12 +8,13 @@ import type { Card } from '../../src/shared/ws-protocol';
 const sessionStore = {
   getSession: vi.fn(),
   loadHistory: vi.fn(),
-  setCacheScope: vi.fn(),
-  hasOlderHistory: vi.fn(() => false),
-  hasNewerHistory: vi.fn(() => false),
+  assignCacheScope: vi.fn(),
+  canPageOlder: vi.fn(() => false),
+  windowChange: vi.fn(() => 'replace' as const),
+  canPageNewer: vi.fn(() => false),
   loadNewerHistory: vi.fn(),
   loadOlderHistory: vi.fn(),
-  evictSession: vi.fn(),
+  releaseCard: vi.fn(),
   addViewer: vi.fn(),
   removeViewer: vi.fn(),
   requestStatus: vi.fn(),
@@ -143,7 +144,6 @@ function setDefaultState(overrides?: { card?: Partial<Card>; session?: Record<st
     turnsCompleted: 1,
     accumulator: {
       conversation: [],
-      currentBlocks: [],
       subagents: new Map(),
     },
     historyLoaded: true,
@@ -224,7 +224,6 @@ describe('SessionView initial prompt', () => {
       session: {
         accumulator: {
           conversation: [{ kind: 'user', content: 'Follow up prompt' }],
-          currentBlocks: [],
           subagents: new Map(),
         },
       },
@@ -245,7 +244,6 @@ describe('SessionView initial prompt', () => {
             { kind: 'user', content: 'Build the project launchpad' },
             { kind: 'user', content: 'Follow up prompt' },
           ],
-          currentBlocks: [],
           subagents: new Map(),
         },
       },

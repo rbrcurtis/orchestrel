@@ -170,7 +170,7 @@ function storeSignature(): string {
     globalThis as { __rootStore?: { sessions?: { diagStats?: () => Record<string, number> } } }
   ).__rootStore?.sessions?.diagStats?.();
   if (!diag) return 'none';
-  return `cards=${diag.cards} loads=${diag.cardLoads} viewers=${diag.viewers} hist=${diag.historyMessages} pages=${diag.historyPages}`;
+  return `cards=${diag.cards} loads=${diag.cardLoads} viewers=${diag.viewers} hist=${diag.historyWindows}`;
 }
 
 function describeTarget(el: HTMLElement): string {
@@ -240,21 +240,16 @@ function sample(): void {
   const ios = iosMemory
     ? ` iosAvail=${mb(iosMemory.available)}MB iosTotal=${mb(iosMemory.total)}MB iosUp=${iosMemory.up}s iosWarn=${iosMemory.warn} sysFree=${mb(iosMemory.sysFree)}MB`
     : '';
-  // A page read that returns the page the client asked for is a hit; a read that
-  // returns nothing or a page for another session is a miss. liveWrite counts the
-  // cached live replicas, and liveHit the returns that started from one.
   const stats = (globalThis as { __rootStore?: { sessions?: { cacheStats?: Record<string, number> } } }).__rootStore
     ?.sessions?.cacheStats;
   const cache = stats
-    ? ` cachePageRead=${stats.pageRead} cachePageHit=${stats.pageHit} cachePageMiss=${stats.pageMiss} cacheLiveRead=${stats.liveRead} cacheLiveFound=${stats.liveFound} cacheLiveWrite=${stats.liveWrite} cacheLiveHit=${stats.liveHit}`
+    ? ` cachePageHit=${stats.pageHits} cachePageMiss=${stats.pageMisses} cacheLiveWrite=${stats.liveWrites} cacheLiveHit=${stats.liveHits}`
     : '';
-  // What the client is holding, and how much painting it is doing. The renderer's
-  // memory sits outside all of these, so comparing the two lines is the measurement.
   const diag = (
     globalThis as { __rootStore?: { sessions?: { diagStats?: () => Record<string, number> } } }
   ).__rootStore?.sessions?.diagStats?.();
   const hold = diag
-    ? ` paint=${diag.paintCostMs}ms paints=${diag.paints} loads=${diag.cardLoads} evict=${diag.evictions} stuck=${diag.stuckReleases} cards=${diag.cards} replicas=${diag.replicas} hist=${diag.historyMessages} pages=${diag.historyPages} viewers=${diag.viewers} liveBuf=${diag.liveBuffers}`
+    ? ` paint=${diag.paintCostMs}ms paints=${diag.paints} loads=${diag.cardLoads} evict=${diag.evictions} stuck=${diag.stuckReleases} cards=${diag.cards} replicas=${diag.replicas} hist=${diag.historyWindows} viewers=${diag.viewers} liveBuf=${diag.liveBuffers}`
     : '';
   const line = `mem sid=${sessionId} ua=${clientTag()} uptime=${uptimeSec}s used=${used}MB total=${total}MB dom=${domNodes}${ios}${cache}${hold} ${uiState()} ${frameState()} ${errorState()}`;
   console.log(`[mem-sampler] ${line}`);

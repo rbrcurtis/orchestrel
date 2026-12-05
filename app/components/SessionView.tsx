@@ -92,7 +92,6 @@ export const SessionView = observer(function SessionView({
       <div className="flex-1 border-t border-border shrink min-w-2" />
     </div>
   );
-  const currentBlocks = session?.accumulator.currentBlocks ?? [];
   const sessionActive = session?.active ?? false;
   const sessionStatus = session?.status ?? 'completed';
   const sessionStoreId = session?.sessionId ?? null;
@@ -188,7 +187,7 @@ export const SessionView = observer(function SessionView({
     // the scope arrive too late to use. Wait for the user, then load once.
     if (!root.currentUser) return;
     if (card) {
-      sessionStore.setCacheScope(cardId, { userId: root.currentUser.id, nodeName: card.nodeName, sessionId: sid });
+      sessionStore.assignCacheScope(cardId, { userId: root.currentUser.id, nodeName: card.nodeName, sessionId: sid });
     }
     if (session?.historyLoaded) return;
     sessionStore.loadHistory(cardId, sid);
@@ -204,7 +203,7 @@ export const SessionView = observer(function SessionView({
   // cardId alone so it fires only on a real card change, not when sessionId resolves.
   useEffect(() => {
     return () => {
-      sessionStore.evictSession(cardId);
+      sessionStore.releaseCard(cardId);
     };
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -378,11 +377,11 @@ export const SessionView = observer(function SessionView({
       <LazyTranscript
         cardId={cardId}
         conversation={transcriptConversation}
+        windowChanged={sessionStore.windowChange(cardId)}
         topRow={sessionStartRow}
-        currentBlocks={currentBlocks}
-        hasNewerHistory={sessionStore.hasNewerHistory(cardId)}
+        canPageNewer={sessionStore.canPageNewer(cardId)}
         onLoadNewerHistory={() => sessionStore.loadNewerHistory(cardId)}
-        hasOlderHistory={sessionStore.hasOlderHistory(cardId)}
+        canPageOlder={sessionStore.canPageOlder(cardId)}
         onLoadOlderHistory={() => sessionStore.loadOlderHistory(cardId)}
         accentColor={accentColor}
         historyLoaded={historyLoaded}

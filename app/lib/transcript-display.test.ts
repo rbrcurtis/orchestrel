@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { appendTranscriptLive, historyBeforeLive, renderTranscriptHistory } from './transcript-display';
+import { appendLiveWindow, renderTranscriptWindow } from './transcript-display';
 import { MessageAccumulator } from './message-accumulator';
 import type { HistoryMessage } from './sdk-types';
 import type { TranscriptState } from '../../src/shared/transcript-sync';
+import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
+
+const assistantMessage = (text: string): AgentMessage =>
+  ({ role: 'assistant', model: 'test-model', content: [{ type: 'text', text }] }) as unknown as AgentMessage;
 
 function userHistory(id: string, text: string): HistoryMessage {
   return {
@@ -15,17 +20,37 @@ function userHistory(id: string, text: string): HistoryMessage {
   };
 }
 
+function assistantHistory(id: string, text: string): HistoryMessage {
+  return {
+    type: 'assistant',
+    uuid: id,
+    session_id: 'sess-1',
+    parent_tool_use_id: null,
+    timestamp: 2,
+    message: { role: 'assistant', model: 'm', content: [{ type: 'text', text }] },
+  } as HistoryMessage;
+}
+
 function liveState(entryIds: string[]): TranscriptState {
   return {
     baseline: entryIds.map((entryId, index) => ({
       entryId,
-      entry: { id: entryId, type: 'message' },
-      messages: [{ role: 'assistant', model: 'test-model', content: [{ type: 'text', text: `live ${index}` }] }],
+      entry: { id: entryId, type: 'message' } as unknown as SessionEntry,
+      messages: [assistantMessage(`live ${index}`)],
     })),
     baselineThrough: 0,
     overlay: [],
     events: [],
-  } as unknown as TranscriptState;
+  };
+}
+
+function overlayState(lifecycleId: string): TranscriptState {
+  return {
+    baseline: [],
+    baselineThrough: 0,
+    overlay: [{ lifecycleId, startSequence: 0, message: assistantMessage('streaming'), toolInput: {} }],
+    events: [],
+  };
 }
 
 function userRows(accumulator: MessageAccumulator): string[] {
@@ -34,25 +59,44 @@ function userRows(accumulator: MessageAccumulator): string[] {
     .map((entry) => (entry.kind === 'user' ? entry.content : ''));
 }
 
-describe('historyBeforeLive', () => {
-  it('keeps only the records the live window does not render', () => {
-    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
+function resultRows(accumulator: MessageAccumulator): number {
+  return accumulator.conversation.filter((entry) => entry.kind === 'result').length;
+}
 
-    expect(historyBeforeLive(history, liveState(['b', 'c'])).map((message) => message.uuid)).toEqual(['a:0']);
-    expect(historyBeforeLive(history, liveState(['x'])).map((message) => message.uuid)).toEqual(['a:0', 'b:0', 'c:0']);
-    expect(historyBeforeLive(history, undefined)).toEqual(history);
-    expect(historyBeforeLive(history, liveState([]))).toEqual(history);
-  });
-});
-
-describe('renderTranscriptHistory with a live window', () => {
-  it('appends the live window below the history instead of replacing it', () => {
+describe('renderTranscriptWindow', () => {
+  it('drops only the records the live window renders and keeps live order', () => {
     const accumulator = new MessageAccumulator();
     const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
-    const live = liveState(['b', 'c']);
 
-    renderTranscriptHistory(accumulator, historyBeforeLive(history, live));
-    appendTranscriptLive(accumulator, live);
+    renderTranscriptWindow(accumulator, history, liveState(['c', 'b']));
+
+    expect(userRows(accumulator)).toEqual(['one']);
+    expect(accumulator.conversation).toHaveLength(3);
+  });
+
+  it('keeps every confirmed record when the live window lags the page', () => {
+    const accumulator = new MessageAccumulator();
+    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
+
+    renderTranscriptWindow(accumulator, history, liveState(['b']));
+
+    expect(userRows(accumulator)).toEqual(['one', 'two', 'three']);
+    expect(accumulator.conversation).toHaveLength(3);
+  });
+
+  it('leaves history untouched for an overlay-only live window', () => {
+    const accumulator = new MessageAccumulator();
+
+    renderTranscriptWindow(accumulator, [userHistory('a:0', 'one')], overlayState('life-1'));
+
+    expect(userRows(accumulator)).toEqual(['one']);
+    expect(accumulator.conversation).toHaveLength(2);
+  });
+
+  it('keeps both regions when the live window and the history do not overlap', () => {
+    const accumulator = new MessageAccumulator();
+
+    renderTranscriptWindow(accumulator, [userHistory('a:0', 'one')], liveState(['y', 'z']));
 
     expect(userRows(accumulator)).toEqual(['one']);
     expect(accumulator.conversation).toHaveLength(3);
@@ -62,15 +106,28 @@ describe('renderTranscriptHistory with a live window', () => {
     const accumulator = new MessageAccumulator();
     const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two')];
     const live = liveState(['b']);
-    const rows = renderTranscriptHistory(accumulator, historyBeforeLive(history, live));
-
-    appendTranscriptLive(accumulator, live);
+    const rows = renderTranscriptWindow(accumulator, history, live);
     const first = accumulator.conversation.length;
+
     accumulator.trimTo(rows);
-    appendTranscriptLive(accumulator, live);
+    appendLiveWindow(accumulator, live);
 
     expect(first).toBe(2);
     expect(accumulator.conversation).toHaveLength(2);
     expect(userRows(accumulator)).toEqual(['one']);
+  });
+
+  it('flushes the open turn only when the overlay drains', () => {
+    const accumulator = new MessageAccumulator();
+    renderTranscriptWindow(accumulator, [userHistory('a:0', 'one')], undefined);
+    accumulator.handleHistoryMessage(assistantHistory('a:1', 'reply'));
+
+    appendLiveWindow(accumulator, overlayState('life-1'));
+    const streaming = resultRows(accumulator);
+
+    appendLiveWindow(accumulator, { ...overlayState('life-1'), overlay: [] });
+    const settled = resultRows(accumulator);
+
+    expect({ streaming, settled }).toEqual({ streaming: 0, settled: 1 });
   });
 });

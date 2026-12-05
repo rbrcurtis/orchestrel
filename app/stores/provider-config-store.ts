@@ -1,9 +1,9 @@
 import { makeAutoObservable, runInAction } from 'mobx';
-import type { WsClient } from '../lib/ws-client';
+import { getWsClient } from '../lib/ws-client';
 import { countModels, describeChanges, type RawProvider, type RawProviders } from '../lib/provider-config';
 import type { NodeProviderConfig, ProviderTestResult } from '../../src/shared/ws-protocol';
 
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
 
 function firstAlias(def: RawProvider | undefined): string {
   return Object.keys((def?.models ?? {}) as Record<string, unknown>)[0] ?? '';
@@ -16,8 +16,6 @@ function firstAlias(def: RawProvider | undefined): string {
  * valid, since it owns the file.
  */
 export class ProviderConfigStore {
-  private ws: WsClient | null = null;
-
   nodeName = '';
   loadedNode = '';
   configPath = '';
@@ -31,11 +29,7 @@ export class ProviderConfigStore {
   error: string | null = null;
 
   constructor() {
-    makeAutoObservable<this, 'ws'>(this, { ws: false });
-  }
-
-  setWs(ws: WsClient): void {
-    this.ws = ws;
+    makeAutoObservable(this);
   }
 
   get entries(): Array<[string, RawProvider]> {
@@ -59,12 +53,12 @@ export class ProviderConfigStore {
   }
 
   async load(nodeName: string): Promise<void> {
-    if (!this.ws || !nodeName) return;
+    if (!nodeName) return;
     this.nodeName = nodeName;
     this.loading = true;
     this.error = null;
     try {
-      const res = (await this.ws.emit('providers:get', { nodeName })) as NodeProviderConfig;
+      const res = (await getWsClient().emit('providers:get', { nodeName })) as NodeProviderConfig;
       runInAction(() => {
         this.configPath = res.configPath;
         this.providers = clone(res.providers);
@@ -121,11 +115,11 @@ export class ProviderConfigStore {
   }
 
   async save(): Promise<boolean> {
-    if (!this.ws || !this.nodeName) return false;
+    if (!this.nodeName) return false;
     this.saving = true;
     this.error = null;
     try {
-      await this.ws.emit('providers:save', {
+      await getWsClient().emit('providers:save', {
         nodeName: this.nodeName,
         providers: this.providers,
         defaultProvider: this.defaultProvider,
@@ -149,9 +143,9 @@ export class ProviderConfigStore {
   }
 
   async test(baseUrl: string): Promise<ProviderTestResult> {
-    if (!this.ws || !this.nodeName) return { ok: false, detail: 'No node is connected.' };
+    if (!this.nodeName) return { ok: false, detail: 'No node is connected.' };
     try {
-      return (await this.ws.emit('providers:test', { nodeName: this.nodeName, baseUrl })) as ProviderTestResult;
+      return (await getWsClient().emit('providers:test', { nodeName: this.nodeName, baseUrl })) as ProviderTestResult;
     } catch (err) {
       return { ok: false, detail: err instanceof Error ? err.message : String(err) };
     }

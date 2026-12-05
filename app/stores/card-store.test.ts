@@ -3,6 +3,13 @@ import { CardStore } from './card-store';
 import type { Card } from '../../src/shared/ws-protocol';
 import type { WsClient } from '../lib/ws-client';
 
+const wsClient = vi.hoisted(() => ({ current: {} as WsClient }));
+vi.mock('../lib/ws-client', () => ({ getWsClient: () => wsClient.current }));
+
+function useWs(client: Record<string, unknown>) {
+  wsClient.current = client as unknown as WsClient;
+}
+
 type CreatePayload = {
   description: string;
   title: string;
@@ -56,7 +63,7 @@ describe('CardStore.createChatCard', () => {
       .mockResolvedValueOnce(makeCard({ title: 'Quick fix flaky test', description: 'Build a new component' }));
 
     const store = new CardStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     const card = await store.createChatCard({
       description: 'Build a new component',
@@ -86,7 +93,7 @@ describe('CardStore.createChatCard', () => {
       .mockResolvedValueOnce(makeCard({ title: 'New Card' }));
 
     const store = new CardStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.createChatCard({
       description: 'What is this issue?',
@@ -109,7 +116,7 @@ describe('CardStore.createChatCard', () => {
       .mockResolvedValueOnce(makeCard({ title: 'New Card' }));
 
     const store = new CardStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.createChatCard({ description: 'Need idea', projectId: 12, summarizeThreshold: 0.8 });
 
@@ -159,5 +166,61 @@ describe('CardStore.cardsByColumn', () => {
     store.cards.set(2, makeCard({ id: 2, column: 'archive', priority: true, updatedAt: '2026-05-07T01:00:00Z' }));
     store.cards.set(3, makeCard({ id: 3, column: 'archive', updatedAt: '2026-05-07T03:00:00Z' }));
     expect(store.cardsByColumn('archive').map((c) => c.id)).toEqual([3, 1, 2]);
+  });
+});
+
+describe('CardStore payload freshness', () => {
+  const newer = makeCard({ id: 9, title: 'Newer title', column: 'review', updatedAt: '2026-05-07T05:00:00.000Z' });
+  const older = makeCard({ id: 9, title: 'Older title', column: 'backlog', updatedAt: '2026-05-07T01:00:00.000Z' });
+
+  function seeded(): { store: CardStore; changes: Array<{ column: string; previous: string | undefined }> } {
+    const changes: Array<{ column: string; previous: string | undefined }> = [];
+    const store = new CardStore();
+    useWs({
+      emit: vi.fn(async () => ({ cards: [older], nextCursor: undefined, total: 1 })),
+    });
+    store.setOnCardChange((card, previous) => changes.push({ column: card.column, previous }));
+    store.mergeCard(newer);
+    changes.length = 0;
+    return { store, changes };
+  }
+
+  it('does not revert a card from an older page payload', async () => {
+    const { store } = seeded();
+
+    await store.loadPage('backlog');
+
+    expect(store.getCard(9)).toMatchObject({
+      title: 'Newer title',
+      column: 'review',
+      updatedAt: '2026-05-07T05:00:00.000Z',
+    });
+  });
+
+  it('does not fire the card-change hook for an older page payload', async () => {
+    const { store, changes } = seeded();
+
+    await store.loadPage('backlog');
+
+    expect(changes).toEqual([]);
+  });
+
+  it('applies a newer payload and reports the column change', () => {
+    const { store, changes } = seeded();
+    const update = makeCard({ id: 9, column: 'done', updatedAt: '2026-05-07T06:00:00.000Z' });
+
+    store.mergeCard(update);
+
+    expect(store.getCard(9)?.column).toBe('done');
+    expect(changes).toEqual([{ column: 'done', previous: 'review' }]);
+  });
+
+  it('applies an equal updatedAt payload', () => {
+    const { store } = seeded();
+    const sameStamp = makeCard({ id: 9, title: 'Same stamp', updatedAt: '2026-05-07T05:00:00.000Z' });
+
+    store.mergeCard(sameStamp);
+
+    expect(store.getCard(9)?.title).toBe('Same stamp');
   });
 });

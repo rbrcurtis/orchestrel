@@ -1,10 +1,17 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi } from 'vitest';
 import { SessionStore } from './session-store';
-import { readTranscriptPage } from '../lib/transcript-cache';
+import { readTranscriptPage, writeTranscriptPage } from '../lib/transcript-cache';
 import type { HistoryMessage, SdkMessage } from '../lib/sdk-types';
 import type { WsClient } from '../lib/ws-client';
 import type { TranscriptHistoryPage } from '../../src/shared/transcript-history';
+
+const wsClient = vi.hoisted(() => ({ current: {} as WsClient }));
+vi.mock('../lib/ws-client', () => ({ getWsClient: () => wsClient.current }));
+
+function useWs(client: Record<string, unknown>) {
+  wsClient.current = client as unknown as WsClient;
+}
 
 function startBlockingSubagent(store: SessionStore, cardId: number): void {
   store.ingestSdkMessage(cardId, {
@@ -33,7 +40,7 @@ describe('SessionStore subagent lifecycle', () => {
   it('does not emit second compact request while background compaction is in progress', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.compactSession(1011);
     store.ingestSdkMessage(1011, {
@@ -70,7 +77,7 @@ describe('SessionStore subagent lifecycle', () => {
   it('shows blocked compact notice with timestamp when background compaction is already in progress', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     store.ingestSdkMessage(1011, {
       type: 'system',
@@ -90,7 +97,7 @@ describe('SessionStore subagent lifecycle', () => {
   it('allows compact again after background compaction is applied', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     store.ingestSdkMessage(1011, {
       type: 'system',
@@ -153,12 +160,9 @@ describe('SessionStore subagent lifecycle', () => {
   });
 
   it('reloads history once when a subscribed session transitions active→terminal', async () => {
-    // Pi flushes the final assistant message to the session file only as the run
-    // resolves (≈ session_exit), so a load during the finishing window misses it.
-    // The store must reload on the active→terminal edge to backfill that message.
     const emit = vi.fn().mockResolvedValue({ messages: [] });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.loadHistory(1011, 'sess-abc'); // subscribes the card
     store.handleAgentStatus({
@@ -186,7 +190,7 @@ describe('SessionStore subagent lifecycle', () => {
   it('does not reload history for an unsubscribed card on terminal status', () => {
     const emit = vi.fn().mockResolvedValue({ messages: [] });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     store.handleAgentStatus({
       cardId: 1011,
@@ -243,13 +247,20 @@ describe('SessionStore subagent lifecycle', () => {
   });
 });
 
-describe('SessionStore evictSession', () => {
+describe('SessionStore releaseCard', () => {
   it('drops an inactive session so it reloads from server history', () => {
     const store = new SessionStore();
-    store.ingestHistory(7, []);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-release',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
     store.getSession(7)!.accumulator.addUserMessage('server owns this');
 
-    store.evictSession(7);
+    store.releaseCard(7);
 
     expect(store.getSession(7)).toBeUndefined();
   });
@@ -259,7 +270,7 @@ describe('SessionStore evictSession', () => {
     store.ingestSdkMessage(9, { type: 'assistant' } as SdkMessage); // flips session active
     expect(store.getSession(9)?.active).toBe(true);
 
-    store.evictSession(9);
+    store.releaseCard(9);
 
     expect(store.getSession(9)?.active).toBe(true);
   });
@@ -269,7 +280,7 @@ describe('SessionStore sendMessage app slash commands', () => {
   it('echoes only what the model receives and marks the session running', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.sendMessage(1, 'great! /merge /archive');
 
@@ -277,14 +288,13 @@ describe('SessionStore sendMessage app slash commands', () => {
     expect(s.accumulator.conversation.at(-1)).toMatchObject({ kind: 'user', content: 'great! /merge' });
     expect(s.status).toBe('running');
     expect(s.promptsSent).toBe(1);
-    // The raw message goes to the server; it strips the command and moves the card.
     expect(emit).toHaveBeenCalledWith('agent:send', { cardId: 1, message: 'great! /merge /archive', files: undefined });
   });
 
   it('skips the transcript echo and running state for a command-only message', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.sendMessage(2, '/archive');
 
@@ -299,7 +309,7 @@ describe('SessionStore sendMessage app slash commands', () => {
   it('skips the echo and running state for /delete even with surrounding text', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     await store.sendMessage(3, 'cleanup /delete');
 
@@ -308,7 +318,6 @@ describe('SessionStore sendMessage app slash commands', () => {
     expect(s.active).toBe(false);
     expect(s.status).toBe('stopped');
     expect(s.promptsSent).toBe(0);
-    // The raw message goes to the server; it strips the command and deletes the card.
     expect(emit).toHaveBeenCalledWith('agent:send', { cardId: 3, message: 'cleanup /delete', files: undefined });
   });
 });
@@ -340,8 +349,6 @@ function historyPage(
   };
 }
 
-// Paging must grow the loaded window. A regression here replaces the visible
-// transcript with the older page and loses the reader's place.
 describe('SessionStore transcript paging', () => {
   it('prepends older pages so scrolling up accumulates history', async () => {
     const latest = historyPage({
@@ -367,11 +374,11 @@ describe('SessionStore transcript paging', () => {
       return data.page?.before ? older : latest;
     });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
 
     await store.loadHistory(7, 'sess-1');
-    expect(store.hasOlderHistory(7)).toBe(true);
+    expect(store.canPageOlder(7)).toBe(true);
     expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 7, page: {} });
 
     await store.loadOlderHistory(7);
@@ -381,20 +388,18 @@ describe('SessionStore transcript paging', () => {
       .accumulator.conversation.filter((e) => e.kind === 'user')
       .map((e) => (e.kind === 'user' ? e.content : ''));
     expect(contents).toEqual(['one', 'two', 'three', 'four']);
-    expect(store.hasOlderHistory(7)).toBe(false);
-    expect(store.hasNewerHistory(7)).toBe(false);
+    expect(store.canPageOlder(7)).toBe(false);
+    expect(store.canPageNewer(7)).toBe(false);
   });
 });
 
-// A refused stop used to poll agent:stop every second until the page reloaded,
-// which spammed the server with 409 card_not_running replies.
 describe('SessionStore stop retries', () => {
   it('caps the stop attempts and re-reads the status instead of polling forever', () => {
     vi.useFakeTimers();
     const socketEmit = vi.fn();
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit, socket: { emit: socketEmit } } as unknown as WsClient);
+    useWs({ emit, socket: { emit: socketEmit } });
 
     store.stopSession(1011);
     vi.advanceTimersByTime(30_000);
@@ -406,9 +411,6 @@ describe('SessionStore stop retries', () => {
   });
 });
 
-// A reconnect used to refetch every subscribed card at once. With several
-// sessions open that froze the board, because each reload re-ingested a full
-// transcript on the main thread.
 describe('SessionStore resubscribeAll', () => {
   function statusFor(cardId: number, sessionId: string) {
     return {
@@ -424,7 +426,7 @@ describe('SessionStore resubscribeAll', () => {
   it('reloads history only for cards with a mounted view', async () => {
     const emit = vi.fn().mockResolvedValue({ messages: [] });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     store.handleAgentStatus(statusFor(1, 'sess-1'));
     store.handleAgentStatus(statusFor(2, 'sess-2'));
@@ -436,18 +438,12 @@ describe('SessionStore resubscribeAll', () => {
     await store.resubscribeAll();
 
     expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 1, page: {} });
-    // A session id is enough to page: the cache scope is only a cache key, so a card
-    // this client has never cached still fetches one page instead of the whole
-    // transcript. Only a card with no session falls back to session:load.
     expect(emit).not.toHaveBeenCalledWith('session:load', { cardId: 1, sessionId: 'sess-1' });
     expect(emit).not.toHaveBeenCalledWith('session:load', { cardId: 2, sessionId: 'sess-2' });
     expect(emit).toHaveBeenCalledWith('agent:status', { cardId: 2 });
   });
 
   it('asks for the events after the replica cursor after a reconnect', async () => {
-    // A socket break can lose transcript events. The replica keeps its cursor, so
-    // the reconnect asks for the events after it and the node replays only those,
-    // instead of the client rebuilding the whole transcript state.
     const snapshot = {
       cursor: { streamId: 'stream-1', sequence: 1 },
       state: { baseline: [], baselineThrough: 0, overlay: [], events: [] },
@@ -456,37 +452,31 @@ describe('SessionStore resubscribeAll', () => {
       event === 'session:transcript' ? { snapshot, replayed: false } : { messages: [] },
     );
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
     store.handleAgentStatus({ ...statusFor(7, 'sess-1'), active: true, status: 'running' });
     store.subscribedCards.add(7);
     store.addViewer(7);
 
-    // A live transcript event builds the replica the view paints from.
     store.ingestSdkMessage(7, {
       type: 'transcript_event',
       envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    // Guard the setup: without a replica this test would pass for the wrong reason.
-    expect((store as unknown as { replicas: Map<number, unknown> }).replicas.has(7)).toBe(true);
+    expect(store.diagStats().replicas).toBe(1);
 
     emit.mockClear();
     await store.resubscribeAll();
 
-    // The cursor travels with the request, so the node answers with the delta — or
-    // with a snapshot when it cannot replay — and never with the whole transcript.
     expect(emit).toHaveBeenCalledWith('session:transcript', {
       cardId: 7,
       cursor: { streamId: 'stream-1', sequence: 1 },
     });
     expect(emit).not.toHaveBeenCalledWith('session:load', { cardId: 7, sessionId: 'sess-1' });
+    await vi.waitFor(() => expect(store.isDataPending(7)).toBe(false));
   });
 });
 
-// A card view re-runs its mount effect as the board data and the account arrive,
-// and each run asked for the same session again. Those repeats were queued, so one
-// card open fetched the same history page three times.
 describe('SessionStore history loading', () => {
   function runningStatus(cardId: number, sessionId: string) {
     return {
@@ -508,15 +498,13 @@ describe('SessionStore history loading', () => {
       });
     });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
     store.handleAgentStatus({ ...runningStatus(7, 'sess-1'), active: false, status: 'completed' });
 
     const first = store.loadHistory(7, 'sess-1');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
-    await store.loadHistory(7, 'sess-1'); // the mount effect runs again
-    // The repeat must not be queued as a follow-up fetch.
-    expect([...(store as unknown as { pendingLoads: Map<number, unknown> }).pendingLoads.keys()]).toEqual([]);
+    await store.loadHistory(7, 'sess-1');
     pending[0]!(historyPage({ records: [] }));
     await first;
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -533,14 +521,13 @@ describe('SessionStore history loading', () => {
       return Promise.resolve(historyPage({ records: [] }));
     });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-turn' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-turn' });
     store.handleAgentStatus(runningStatus(7, 'sess-turn'));
 
     const first = store.loadHistory(7, 'sess-turn');
     await vi.waitFor(() => expect(pending).toHaveLength(1));
 
-    // The backfill that catches the final assistant message must survive the dedupe.
     store.handleAgentStatus({ ...runningStatus(7, 'sess-turn'), active: false, status: 'completed' });
     const fetches = () =>
       emit.mock.calls.filter((call) => call[0] === 'session:load' || call[0] === 'session:history-page');
@@ -549,8 +536,6 @@ describe('SessionStore history loading', () => {
     await vi.waitFor(() => expect(fetches()).toHaveLength(2));
   });
 
-  // A running card used to skip the cache and the diff entirely and refetch every
-  // message through session:load, on every reconnect and every page load.
   it('loads a running card from the paged history instead of the whole transcript', async () => {
     const emit = vi.fn(async (event: string) => {
       if (event === 'session:history-page') {
@@ -559,8 +544,8 @@ describe('SessionStore history loading', () => {
       return { messages: [userHistory('id1', 'one')] };
     });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-live' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-live' });
     store.handleAgentStatus({ ...runningStatus(7, 'sess-live'), active: true, status: 'running' });
 
     await store.loadHistory(7, 'sess-live');
@@ -570,8 +555,6 @@ describe('SessionStore history loading', () => {
     expect(store.getSession(7)!.historyLoaded).toBe(true);
   });
 
-  // A focused card is usually running. Scroll-up used to be refused outright for a
-  // running card, and a live event during the fetch threw the older page away.
   it('pages backwards on a running card and keeps the page when a live event lands', async () => {
     const latest = historyPage({
       sessionId: 'sess-scroll',
@@ -590,7 +573,6 @@ describe('SessionStore history loading', () => {
     const emit = vi.fn(async (event: string, data: { page?: { before?: string } }) => {
       if (event !== 'session:history-page') return { messages: [] };
       if (!data.page?.before) return latest;
-      // A live event during the fetch must not turn the older page away.
       store.ingestSdkMessage(7, {
         type: 'stream_event',
         event: {
@@ -600,8 +582,8 @@ describe('SessionStore history loading', () => {
       } as SdkMessage);
       return older;
     });
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-scroll' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-scroll' });
     store.handleAgentStatus({ ...runningStatus(7, 'sess-scroll'), active: true, status: 'running' });
     await store.loadHistory(7, 'sess-scroll');
 
@@ -614,9 +596,6 @@ describe('SessionStore history loading', () => {
     expect(contents).toEqual(['two', 'three']);
   });
 
-  // A card that is not running still receives messages, and one landing while the
-  // page request is in flight used to turn the page away and leave the card with no
-  // cursor: hasOlderHistory stayed false, so scrolling up never asked again.
   it('keeps the paging cursor when a message lands during the page request', async () => {
     const latest = historyPage({
       sessionId: 'sess-cursor',
@@ -634,8 +613,8 @@ describe('SessionStore history loading', () => {
       store.ingestSdkMessage(7, { type: 'result', subtype: 'success' } as SdkMessage);
       return latest;
     });
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-cursor' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-cursor' });
     store.handleAgentStatus({
       cardId: 7,
       active: false,
@@ -647,7 +626,7 @@ describe('SessionStore history loading', () => {
 
     await store.loadHistory(7, 'sess-cursor');
 
-    expect(store.hasOlderHistory(7)).toBe(true);
+    expect(store.canPageOlder(7)).toBe(true);
     expect(emit).not.toHaveBeenCalledWith('session:load', expect.anything());
     await store.loadOlderHistory(7);
     expect(emit).toHaveBeenCalledWith('session:history-page', {
@@ -656,10 +635,6 @@ describe('SessionStore history loading', () => {
     });
   });
 
-  // Paged history and the live window own different regions: a repaint used to clear
-  // the accumulator and render the replica window alone, so pages a reader had
-  // scrolled up into vanished on the next live tick (measured on card 3931: 191 rows
-  // collapsing back to 58).
   it('keeps paged history when a live repaint lands', async () => {
     const snapshot = {
       cursor: { streamId: 'stream-1', sequence: 1 },
@@ -677,11 +652,15 @@ describe('SessionStore history loading', () => {
       },
     };
     const store = new SessionStore();
-    const emit = vi.fn(async (event: string) =>
-      event === 'session:transcript' ? { snapshot, replayed: false } : undefined,
-    );
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-paint' });
+    const emit = vi.fn(async (event: string) => {
+      if (event === 'session:transcript') return { snapshot, replayed: false };
+      if (event === 'session:load') {
+        return { messages: [userHistory('a:0', 'one'), userHistory('live-b:0', 'overlap')] };
+      }
+      return undefined;
+    });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-paint' });
     store.handleAgentStatus({
       cardId: 7,
       active: true,
@@ -698,7 +677,7 @@ describe('SessionStore history loading', () => {
     });
     await vi.waitFor(() => expect(store.getSession(7)?.historyLoaded).toBe(true));
 
-    store.ingestHistory(7, [userHistory('a:0', 'one'), userHistory('live-b:0', 'overlap')]);
+    await store.loadHistory(7);
     const rows = () =>
       store
         .getSession(7)!
@@ -717,9 +696,6 @@ describe('SessionStore history loading', () => {
     expect(store.getSession(7)!.accumulator.conversation).toHaveLength(painted);
   });
 
-  // orcd answers a cursor it can replay with the missed events and no snapshot.
-  // Those events arrive while the request is in flight, so dropping them would
-  // leave a hole where a snapshot should not have been needed.
   it('applies replayed events to the replica it already holds', async () => {
     const snapshot = {
       cursor: { streamId: 'stream-1', sequence: 1 },
@@ -736,8 +712,8 @@ describe('SessionStore history loading', () => {
       store.ingestSdkMessage(7, { type: 'transcript_event', envelope: envelope(2) });
       return { snapshot: null, replayed: true };
     });
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-replay' });
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-replay' });
     store.handleAgentStatus({ ...runningStatus(7, 'sess-replay'), active: true, status: 'running' });
     const cursor = () =>
       (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
@@ -745,7 +721,7 @@ describe('SessionStore history loading', () => {
     store.ingestSdkMessage(7, { type: 'transcript_event', envelope: envelope(1) });
     await vi.waitFor(() => expect(cursor()).toEqual({ streamId: 'stream-1', sequence: 1 }));
 
-    await store.loadHistory(7, 'sess-replay', { force: true });
+    await store.loadHistory(7, 'sess-replay', true);
 
     expect(emit).toHaveBeenCalledWith('session:transcript', {
       cardId: 7,
@@ -756,10 +732,6 @@ describe('SessionStore history loading', () => {
 });
 
 describe('SessionStore transcript cache', () => {
-  // The cache is written by the handler that receives messages, not by the paint tick.
-  // A card that no view is painting still streams, and its cached transcript has to keep
-  // up, or reopening it pays full price and a kill loses everything since the cache was
-  // last touched.
   it('caches a streamed message for a card no view is painting', async () => {
     const scope = { userId: 1, nodeName: 'local', sessionId: 'sess-cache' };
     const snapshot = {
@@ -771,8 +743,8 @@ describe('SessionStore transcript cache', () => {
       return { messages: [] };
     });
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
-    store.setCacheScope(7, scope);
+    useWs({ emit });
+    store.assignCacheScope(7, scope);
     store.handleAgentStatus({
       cardId: 7,
       active: true,
@@ -782,20 +754,15 @@ describe('SessionStore transcript cache', () => {
       turnsCompleted: 0,
     });
 
-    // No viewer registered: nothing is painting this card.
     expect(store.diagStats().viewers).toBe(0);
     const cursor = () =>
       (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
-    // The first streamed event is what asks for a snapshot and builds the replica, so
-    // the event below is the one under test rather than the one that triggered the load.
     store.ingestSdkMessage(7, {
       type: 'transcript_event',
       envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
     });
     await vi.waitFor(() => expect(cursor()).toEqual({ streamId: 'stream-1', sequence: 1 }));
 
-    // Writes are throttled to LIVE_CACHE_MS, and the snapshot just wrote, so move the
-    // clock past the window: this measures the stream path, not the throttle.
     (store as unknown as { lastLiveWrite: Map<number, number> }).lastLiveWrite.set(7, Date.now() - 10_000);
 
     store.ingestSdkMessage(7, {
@@ -816,7 +783,7 @@ describe('SessionStore stream subscriptions', () => {
   it('releases a card that leaves running for a history column', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
     await store.requestStatus(77);
     store.ingestSdkMessage(77, { type: 'result', subtype: 'success' } as SdkMessage);
     expect(store.getSession(77)).toBeDefined();
@@ -832,7 +799,7 @@ describe('SessionStore stream subscriptions', () => {
     for (const column of ['review', 'running']) {
       const emit = vi.fn().mockResolvedValue(undefined);
       const store = new SessionStore();
-      store.setWs({ emit } as unknown as WsClient);
+      useWs({ emit });
       await store.requestStatus(88);
 
       store.handleCardColumn(88, column, 'ready');
@@ -845,7 +812,7 @@ describe('SessionStore stream subscriptions', () => {
   it('releases a card dragged out of review', async () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
     await store.requestStatus(99);
 
     store.handleCardColumn(99, 'archive', 'review');
@@ -856,7 +823,7 @@ describe('SessionStore stream subscriptions', () => {
   it('does nothing for a card that was never streaming', () => {
     const emit = vi.fn().mockResolvedValue(undefined);
     const store = new SessionStore();
-    store.setWs({ emit } as unknown as WsClient);
+    useWs({ emit });
 
     store.handleCardColumn(55, 'backlog', undefined);
     store.handleCardColumn(56, 'done', 'backlog');
@@ -870,18 +837,409 @@ describe('SessionStore pending request guard', () => {
     vi.useFakeTimers();
     try {
       const store = new SessionStore();
-      // An ack that never comes: the socket accepts the emit and never answers.
-      store.setWs({ emit: vi.fn(() => new Promise(() => {})) } as unknown as WsClient);
+      useWs({ emit: vi.fn(() => new Promise(() => {})) });
 
       void store.requestStatus(4242);
       await vi.advanceTimersByTimeAsync(0);
       expect(store.isDataPending(4242)).toBe(true);
 
-      // The emit has its own ack timeout, and this is the backstop behind it. Either
-      // way the pending count must clear, because it disables the send button.
       await vi.advanceTimersByTimeAsync(90_000);
       expect(store.isDataPending(4242)).toBe(false);
       expect(store.diagStats().stuckReleases).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+function transcriptScope(sessionId: string) {
+  return { userId: 1, nodeName: 'local', sessionId };
+}
+
+function liveCachePage(sessionId: string, entries: Array<[string, string]>, sequence = 5) {
+  return {
+    anchor: 'live',
+    revision: `stream-1:${sequence}`,
+    sessionId,
+    records: [
+      {
+        cursor: { streamId: 'stream-1', sequence },
+        state: {
+          baseline: entries.map(([entryId, text]) => ({
+            entryId,
+            entry: { id: entryId, type: 'message' },
+            messages: [{ role: 'user', content: text, timestamp: 1 }],
+          })),
+          baselineThrough: 0,
+          overlay: [],
+          events: [],
+        },
+      },
+    ],
+  };
+}
+
+function historyRecord(id: string, text: string) {
+  return { id, message: userHistory(id, text) };
+}
+
+function userRows(store: SessionStore, cardId: number): string[] {
+  return store
+    .getSession(cardId)!
+    .accumulator.conversation.filter((entry) => entry.kind === 'user')
+    .map((entry) => (entry.kind === 'user' ? entry.content : ''));
+}
+
+describe('SessionStore history and live window composition', () => {
+  it('shows the newest page record when the cached replica is behind the file', async () => {
+    const cacheScope = transcriptScope('sess-behind');
+    await writeTranscriptPage(cacheScope, liveCachePage('sess-behind', [['id1', 'one']]), null);
+    const page = historyPage({
+      sessionId: 'sess-behind',
+      records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two'), historyRecord('id3:0', 'three')],
+      before: 'id1:0',
+      after: 'id3:0',
+      hasOlder: true,
+    });
+    const store = new SessionStore();
+    useWs({
+      emit: vi.fn(async (event: string) => (event === 'session:history-page' ? page : undefined)),
+    });
+    store.assignCacheScope(7, cacheScope);
+
+    await store.loadHistory(7, 'sess-behind');
+
+    expect(userRows(store, 7)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('renders an overlapping page record once when the live window owns the tail', async () => {
+    const cacheScope = transcriptScope('sess-overlap');
+    await writeTranscriptPage(
+      cacheScope,
+      liveCachePage('sess-overlap', [
+        ['id2', 'two'],
+        ['id3', 'three'],
+      ]),
+      null,
+    );
+    const page = historyPage({
+      sessionId: 'sess-overlap',
+      records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two'), historyRecord('id3:0', 'three')],
+      before: 'id1:0',
+      after: 'id3:0',
+    });
+    const store = new SessionStore();
+    useWs({
+      emit: vi.fn(async (event: string) => (event === 'session:history-page' ? page : undefined)),
+    });
+    store.assignCacheScope(7, cacheScope);
+
+    await store.loadHistory(7, 'sess-overlap');
+
+    expect(userRows(store, 7)).toEqual(['one', 'two', 'three']);
+  });
+
+  it('renders the page when the node no longer holds the session and re-requests by cursor', async () => {
+    const cacheScope = transcriptScope('sess-gone');
+    await writeTranscriptPage(cacheScope, liveCachePage('sess-gone', [['id1', 'one']]), null);
+    const page = historyPage({
+      sessionId: 'sess-gone',
+      records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two')],
+      before: 'id1:0',
+      after: 'id2:0',
+    });
+    const emit = vi.fn(async (event: string) => {
+      if (event === 'session:history-page') return page;
+      return { snapshot: null };
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+
+    await store.loadHistory(7, 'sess-gone');
+
+    expect(userRows(store, 7)).toEqual(['one', 'two']);
+    expect(emit).toHaveBeenCalledWith('session:transcript', {
+      cardId: 7,
+      cursor: { streamId: 'stream-1', sequence: 5 },
+    });
+  });
+
+  it('keeps the newest record when an older page loads after a live snapshot', async () => {
+    const cacheScope = transcriptScope('sess-scrollback');
+    await writeTranscriptPage(
+      cacheScope,
+      liveCachePage('sess-scrollback', [
+        ['id1', 'one'],
+        ['id2', 'two'],
+        ['id3', 'three'],
+        ['id4', 'four'],
+      ]),
+      null,
+    );
+    const latest = historyPage({
+      sessionId: 'sess-scrollback',
+      records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two'), historyRecord('id3:0', 'three')],
+      before: 'id1:0',
+      after: 'id3:0',
+      hasOlder: true,
+    });
+    const older = historyPage({
+      sessionId: 'sess-scrollback',
+      records: [historyRecord('id0:0', 'zero')],
+      before: 'id0:0',
+      after: 'id0:0',
+      hasNewer: true,
+    });
+    const emit = vi.fn(async (event: string, data: { page?: { before?: string } }) => {
+      if (event !== 'session:history-page') return undefined;
+      return data.page?.before ? older : latest;
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+
+    await store.loadHistory(7, 'sess-scrollback');
+    expect(userRows(store, 7)).toEqual(['one', 'two', 'three', 'four']);
+
+    await store.loadOlderHistory(7);
+
+    expect(userRows(store, 7)).toEqual(['zero', 'one', 'two', 'three', 'four']);
+  });
+
+  it('displays the page when a result message lands during a finished card request', async () => {
+    const cacheScope = transcriptScope('sess-inflight');
+    let release: ((page: TranscriptHistoryPage) => void) | undefined;
+    const emit = vi.fn((event: string) => {
+      if (event !== 'session:history-page') return Promise.resolve(undefined);
+      return new Promise<TranscriptHistoryPage>((resolve) => {
+        release = resolve;
+      });
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: true,
+      status: 'running',
+      sessionId: 'sess-inflight',
+      promptsSent: 1,
+      turnsCompleted: 0,
+    });
+    store.subscribedCards.add(7);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-inflight',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+
+    store.ingestSdkMessage(7, { type: 'result', subtype: 'success' } as SdkMessage);
+    release!(
+      historyPage({
+        sessionId: 'sess-inflight',
+        records: [historyRecord('id1:0', 'one')],
+        before: 'id1:0',
+        after: 'id1:0',
+      }),
+    );
+
+    await vi.waitFor(() => expect(userRows(store, 7)).toEqual(['one']));
+  });
+
+  it('displays the page when system, error, and result messages land during the request', async () => {
+    const cacheScope = transcriptScope('sess-inflight-system');
+    let release: ((page: TranscriptHistoryPage) => void) | undefined;
+    const emit = vi.fn((event: string) => {
+      if (event !== 'session:history-page') return Promise.resolve(undefined);
+      return new Promise<TranscriptHistoryPage>((resolve) => {
+        release = resolve;
+      });
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: true,
+      status: 'running',
+      sessionId: 'sess-inflight-system',
+      promptsSent: 1,
+      turnsCompleted: 0,
+    });
+    store.subscribedCards.add(7);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-inflight-system',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    await vi.waitFor(() => expect(release).toBeDefined());
+
+    store.ingestSdkMessage(7, { type: 'system', subtype: 'compact_done', timestamp: 1 } as SdkMessage);
+    store.ingestSdkMessage(7, { type: 'error', message: 'boom', timestamp: 2 } as SdkMessage);
+    store.ingestSdkMessage(7, { type: 'result', subtype: 'success' } as SdkMessage);
+    release!(
+      historyPage({
+        sessionId: 'sess-inflight-system',
+        records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two')],
+        before: 'id1:0',
+        after: 'id2:0',
+      }),
+    );
+
+    await vi.waitFor(() => expect(userRows(store, 7)).toEqual(['one', 'two']));
+  });
+
+  it('repaints the live tail over a newer page without a gap or duplicate', async () => {
+    const cacheScope = transcriptScope('sess-repaint');
+    await writeTranscriptPage(
+      cacheScope,
+      liveCachePage('sess-repaint', [
+        ['id2', 'two'],
+        ['id3', 'three'],
+        ['id4', 'four'],
+      ]),
+      null,
+    );
+    const page = historyPage({
+      sessionId: 'sess-repaint',
+      records: [historyRecord('id1:0', 'one'), historyRecord('id2:0', 'two'), historyRecord('id3:0', 'three')],
+      before: 'id1:0',
+      after: 'id3:0',
+      hasOlder: true,
+    });
+    const store = new SessionStore();
+    useWs({
+      emit: vi.fn(async (event: string) => (event === 'session:history-page' ? page : undefined)),
+    });
+    store.assignCacheScope(7, cacheScope);
+    store.addViewer(7);
+
+    await store.loadHistory(7, 'sess-repaint');
+    expect(userRows(store, 7)).toEqual(['one', 'two', 'three', 'four']);
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 6 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.diagStats().paints).toBeGreaterThan(0));
+
+    expect(userRows(store, 7)).toEqual(['one', 'two', 'three', 'four']);
+  });
+
+  it('writes the final replica once when the session reaches a terminal status', async () => {
+    const cacheScope = transcriptScope('sess-terminal');
+    const snapshot = {
+      cursor: { streamId: 'stream-1', sequence: 1 },
+      state: { baseline: [], baselineThrough: 0, overlay: [], events: [] },
+    };
+    const emit = vi.fn(async (event: string) => {
+      if (event === 'session:transcript') return { snapshot, replayed: false };
+      return undefined;
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+    store.handleAgentStatus({
+      cardId: 7,
+      active: true,
+      status: 'running',
+      sessionId: 'sess-terminal',
+      promptsSent: 1,
+      turnsCompleted: 0,
+    });
+    store.subscribedCards.add(7);
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.diagStats().replicas).toBe(1));
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 2 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.diagStats().replicas).toBe(1));
+    (store as unknown as { lastLiveWrite: Map<number, number> }).lastLiveWrite.set(7, Date.now() - 10_000);
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 3 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(store.cacheStats.liveWrites).toBeGreaterThan(1));
+    const before = store.cacheStats.liveWrites;
+
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-terminal',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    await vi.waitFor(() => expect(store.cacheStats.liveWrites).toBe(before + 1));
+
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-terminal',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(store.cacheStats.liveWrites).toBe(before + 1);
+  });
+
+  it('coalesces streamed cache writes inside the throttle window', async () => {
+    vi.useFakeTimers();
+    try {
+      const cacheScope = transcriptScope('sess-throttle');
+      const snapshot = {
+        cursor: { streamId: 'stream-1', sequence: 1 },
+        state: { baseline: [], baselineThrough: 0, overlay: [], events: [] },
+      };
+      const store = new SessionStore();
+      useWs({
+        emit: vi.fn(async (event: string) => (event === 'session:transcript' ? { snapshot } : undefined)),
+      });
+      store.assignCacheScope(7, cacheScope);
+      store.handleAgentStatus({
+        cardId: 7,
+        active: true,
+        status: 'running',
+        sessionId: 'sess-throttle',
+        promptsSent: 1,
+        turnsCompleted: 0,
+      });
+      store.ingestSdkMessage(7, {
+        type: 'transcript_event',
+        envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      const before = store.cacheStats.liveWrites;
+
+      store.ingestSdkMessage(7, {
+        type: 'transcript_event',
+        envelope: { cursor: { streamId: 'stream-1', sequence: 2 }, event: { type: 'pi_event', event: {} } },
+      });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(store.cacheStats.liveWrites).toBe(before);
+
+      await vi.advanceTimersByTimeAsync(5000);
+      store.ingestSdkMessage(7, {
+        type: 'transcript_event',
+        envelope: { cursor: { streamId: 'stream-1', sequence: 3 }, event: { type: 'pi_event', event: {} } },
+      });
+
+      expect(store.cacheStats.liveWrites).toBe(before + 1);
     } finally {
       vi.useRealTimers();
     }

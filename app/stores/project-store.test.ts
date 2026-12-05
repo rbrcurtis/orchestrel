@@ -3,6 +3,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProjectStore } from './project-store';
 import type { Project } from '../../src/shared/ws-protocol';
 
+const wsClient = vi.hoisted(() => ({ current: { emit: vi.fn() } }));
+vi.mock('../lib/ws-client', () => ({ getWsClient: () => wsClient.current }));
+
 afterEach(() => {
   configure({ enforceActions: 'never' });
   vi.restoreAllMocks();
@@ -50,7 +53,9 @@ describe('ProjectStore project views', () => {
     const dispose = autorun(() => store.active.map((p) => p.archived));
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 
-    store.setWs({ emit: vi.fn().mockResolvedValue(makeProject(1, 'Dispatcher', true)) } as never);
+    wsClient.current = {
+      emit: vi.fn().mockResolvedValue(makeProject(1, 'Dispatcher', true)),
+    };
     await store.updateProject({ id: 1, archived: true });
     dispose();
 

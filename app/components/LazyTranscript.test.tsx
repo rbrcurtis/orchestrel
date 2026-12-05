@@ -75,10 +75,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('does not scroll to bottom when a new entry arrives and the user has scrolled up', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -89,15 +89,12 @@ describe('LazyTranscript auto-scroll', () => {
     });
     viewport.scrollTo = scrollTo as HTMLDivElement['scrollTo'];
 
-    // Drain initial-render scroll-to-bottom RAFs so they don't leak into the assertion.
     act(flushAnimationFrames);
 
-    // User scrolls far from the bottom.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     scrollTo.mockClear();
 
-    // New committed entry arrives.
     setViewportMetrics(viewport, { scrollHeight: 1250, clientHeight: 400, scrollTop: 100 });
     rerender(<LazyTranscript {...props} conversation={conversation(4)} />);
     act(flushAnimationFrames);
@@ -108,10 +105,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('scrolls to the bottom when entries append while the reader is near the bottom', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -135,10 +132,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('pins to bottom when the reader sends a prompt after scrolling up', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -152,12 +149,10 @@ describe('LazyTranscript auto-scroll', () => {
     viewport.scrollTo = scrollTo as HTMLDivElement['scrollTo'];
     act(flushAnimationFrames);
 
-    // Reader is high up in the log.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     scrollTo.mockClear();
 
-    // Sending a prompt bumps the sequence and appends the new user row.
     setViewportMetrics(viewport, { scrollHeight: 1250, clientHeight: 400, scrollTop: 100 });
     rerender(<LazyTranscript {...props} conversation={conversation(4)} scrollToBottomSeq={1} />);
     act(flushAnimationFrames);
@@ -168,10 +163,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('keeps transcript pinned to bottom while initial history content finishes sizing', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -197,10 +192,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('stays pinned when fast-growing content widens the gap past the threshold without user scrolling', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -211,17 +206,13 @@ describe('LazyTranscript auto-scroll', () => {
     });
     viewport.scrollTo = scrollTo as HTMLDivElement['scrollTo'];
 
-    // At the bottom.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
 
-    // Bash output explodes: height jumps 500px before the scroll handler runs,
-    // so the gap (500) is now past BOTTOM_GAP_PX — but the user did not scroll up.
     setViewportMetrics(viewport, { scrollHeight: 1500, clientHeight: 400, scrollTop: 600 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     scrollTo.mockClear();
 
-    // Next committed entry must still pin to bottom.
     setViewportMetrics(viewport, { scrollHeight: 1600, clientHeight: 400, scrollTop: 600 });
     rerender(<LazyTranscript {...props} conversation={conversation(4)} />);
     act(flushAnimationFrames);
@@ -232,10 +223,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('pins to bottom for late content growth well after the initial lock, with no streaming', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -246,17 +237,14 @@ describe('LazyTranscript auto-scroll', () => {
     });
     viewport.scrollTo = scrollTo as HTMLDivElement['scrollTo'];
 
-    // At the bottom after the initial load settled.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     act(flushAnimationFrames);
     scrollTo.mockClear();
 
-    // Move past the 500ms initial bottom lock so it cannot account for the pin.
     const realNow = Date.now();
     vi.spyOn(Date, 'now').mockReturnValue(realNow + 600);
 
-    // The cache page renders, then newer turns arrive from the server.
     setViewportMetrics(viewport, { scrollHeight: 1500, clientHeight: 400, scrollTop: 600 });
     rerender(<LazyTranscript {...props} conversation={conversation(4)} />);
     act(triggerResizeObservers);
@@ -269,10 +257,10 @@ describe('LazyTranscript auto-scroll', () => {
   it('does not pull the reader down when older history prepends at the top', () => {
     const props = {
       cardId: 1,
-      currentBlocks: [],
       accentColor: null,
       historyLoaded: true,
       showScrollButton: false,
+      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -283,16 +271,18 @@ describe('LazyTranscript auto-scroll', () => {
     });
     viewport.scrollTo = scrollTo as HTMLDivElement['scrollTo'];
 
-    // Reader sits at the bottom of the loaded page.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     act(flushAnimationFrames);
     scrollTo.mockClear();
 
-    // An older page prepends: same rows, plus earlier ones at the head.
     setViewportMetrics(viewport, { scrollHeight: 1250, clientHeight: 400, scrollTop: 600 });
     rerender(
-      <LazyTranscript {...props} conversation={[{ kind: 'user', content: 'Older message' }, ...conversation(3)]} />,
+      <LazyTranscript
+        {...props}
+        windowChanged="head"
+        conversation={[{ kind: 'user', content: 'Older message' }, ...conversation(3)]}
+      />,
     );
     act(flushAnimationFrames);
 
@@ -300,9 +290,6 @@ describe('LazyTranscript auto-scroll', () => {
   });
 });
 
-// The top sentinel pages older history in automatically. Guarding against the
-// initial mount (viewport at scrollTop 0) matters: without it, every card open
-// would fetch the whole history instead of waiting for a scroll-up.
 describe('LazyTranscript infinite scroll', () => {
   class FakeIntersectionObserver {
     static instances: FakeIntersectionObserver[] = [];
@@ -349,17 +336,34 @@ describe('LazyTranscript infinite scroll', () => {
     vi.unstubAllGlobals();
   });
 
+  it('renders only the newest rows and re-windows when the transcript is replaced', () => {
+    const props = {
+      cardId: 1,
+      accentColor: null,
+      historyLoaded: true,
+      showScrollButton: false,
+      windowChanged: 'replace' as const,
+      onShowScrollButtonChange: vi.fn(),
+    };
+
+    const { container, rerender } = render(<LazyTranscript {...props} conversation={conversation(200)} />);
+    expect(container.querySelectorAll('[data-message-row]')).toHaveLength(120);
+
+    rerender(<LazyTranscript {...props} windowChanged="replace" conversation={conversation(5)} />);
+    expect(container.querySelectorAll('[data-message-row]')).toHaveLength(5);
+  });
+
   it('pages older history only after the reader scrolls up', () => {
     const onLoadOlderHistory = vi.fn().mockResolvedValue(undefined);
     const { container } = render(
       <LazyTranscript
         cardId={1}
         conversation={conversation(3)}
-        currentBlocks={[]}
         accentColor={null}
         historyLoaded
         showScrollButton={false}
-        hasOlderHistory
+        windowChanged="replace"
+        canPageOlder
         onLoadOlderHistory={onLoadOlderHistory}
         onShowScrollButtonChange={vi.fn()}
       />,
@@ -370,13 +374,10 @@ describe('LazyTranscript infinite scroll', () => {
     const top = container.querySelector('[data-testid="transcript-top-sentinel"]') as Element;
     const observer = FakeIntersectionObserver.instances.at(-1)!;
 
-    // Opening the card leaves scrollTop at the top, but the transcript overflows
-    // and is pinned to the bottom: the sentinel must not page yet.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
     act(() => observer.trigger(top, true));
     expect(onLoadOlderHistory).not.toHaveBeenCalled();
 
-    // A real scroll-up unlocks paging.
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 600 });
     act(() => viewport.dispatchEvent(new Event('scroll')));
     setViewportMetrics(viewport, { scrollHeight: 1000, clientHeight: 400, scrollTop: 100 });

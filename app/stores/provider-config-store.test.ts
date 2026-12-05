@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ProviderConfigStore } from './provider-config-store';
 
+const wsClient = vi.hoisted(() => ({
+  current: { emit: vi.fn() } as { emit: (event: string, data: unknown) => Promise<unknown> },
+}));
+vi.mock('../lib/ws-client', () => ({ getWsClient: () => wsClient.current }));
+
 const CONFIG = {
   configPath: '/x/orcd.yaml',
   providers: {
@@ -12,7 +17,7 @@ const CONFIG = {
 
 function storeWith(emit: (event: string, data: unknown) => Promise<unknown>) {
   const store = new ProviderConfigStore();
-  store.setWs({ emit } as never);
+  wsClient.current.emit = emit;
   return store;
 }
 

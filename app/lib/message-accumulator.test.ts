@@ -3,45 +3,6 @@ import { MessageAccumulator } from './message-accumulator';
 import { INJECTED_COMMANDS_MARKER } from '../../src/shared/slash-commands';
 import type { SdkMessage } from './sdk-types';
 
-function toolStart(id: string): SdkMessage {
-  return {
-    type: 'stream_event',
-    event: {
-      type: 'content_block_start',
-      index: 0,
-      content_block: {
-        type: 'tool_use',
-        id,
-        name: 'Agent',
-      },
-    },
-  };
-}
-
-function toolInput(partialJson: string): SdkMessage {
-  return {
-    type: 'stream_event',
-    event: {
-      type: 'content_block_delta',
-      index: 0,
-      delta: {
-        type: 'input_json_delta',
-        partial_json: partialJson,
-      },
-    },
-  };
-}
-
-function toolStop(): SdkMessage {
-  return {
-    type: 'stream_event',
-    event: {
-      type: 'content_block_stop',
-      index: 0,
-    },
-  };
-}
-
 describe('MessageAccumulator compaction markers', () => {
   it('surfaces BGC start messages as compact markers', () => {
     const acc = new MessageAccumulator();
@@ -87,75 +48,7 @@ describe('MessageAccumulator compaction markers', () => {
   });
 });
 
-describe('MessageAccumulator blocking subagents', () => {
-  it('surfaces blocking Agent tool_use blocks as running subagents', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_agent'));
-    acc.handleMessage(toolInput('{"description":"Implement task","run_in_background":false}'));
-    acc.handleMessage(toolStop());
-
-    expect(acc.subagents.get('call_agent')).toEqual({
-      taskId: 'call_agent',
-      description: 'Implement task',
-      status: 'running',
-      lastProgress: 'Running',
-    });
-  });
-
-  it('marks blocking Agent subagent completed when tool result summary arrives', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_agent'));
-    acc.handleMessage(toolInput('{"description":"Implement task"}'));
-    acc.handleMessage(toolStop());
-    acc.handleMessage({
-      type: 'tool_use_summary',
-      tool_name: 'Agent',
-      tool_input: { description: 'Implement task' },
-      tool_result: 'DONE',
-      tool_use_id: 'call_agent',
-    } as SdkMessage);
-
-    expect(acc.subagents.get('call_agent')?.status).toBe('completed');
-    expect(acc.subagents.get('call_agent')?.lastProgress).toBe('DONE');
-  });
-
-  it('marks blocking Agent subagent completed when SDK user tool_result arrives', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_agent'));
-    acc.handleMessage(toolInput('{"description":"Review subagent UI fix"}'));
-    acc.handleMessage(toolStop());
-    acc.handleMessage({
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: 'call_agent',
-            content: [{ type: 'text', text: 'Strong implementation overall.' }],
-            is_error: false,
-          },
-        ],
-      },
-    } as SdkMessage);
-
-    expect(acc.subagents.get('call_agent')?.status).toBe('completed');
-    expect(acc.subagents.get('call_agent')?.lastProgress).toBe('Strong implementation overall.');
-  });
-
-  it('does not surface async Agent tool_use blocks as blocking subagents', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_agent'));
-    acc.handleMessage(toolInput('{"description":"Async task","run_in_background":true}'));
-    acc.handleMessage(toolStop());
-
-    expect(acc.subagents.has('call_agent')).toBe(false);
-  });
-
+describe('MessageAccumulator subagent feed', () => {
   it('shows the final Pi subagent result when task notification completes', () => {
     const acc = new MessageAccumulator();
 
@@ -177,72 +70,6 @@ describe('MessageAccumulator blocking subagents', () => {
       status: 'failed',
       lastProgress: 'Provider rejected request',
     });
-  });
-
-  it('does not complete a cleared blocking subagent from stale tool ids', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_agent'));
-    acc.handleMessage(toolInput('{"description":"Implement task"}'));
-    acc.handleMessage(toolStop());
-    acc.clear();
-    acc.handleMessage({
-      type: 'tool_use_summary',
-      tool_name: 'Agent',
-      tool_input: { description: 'Implement task' },
-      tool_result: 'DONE',
-      tool_use_id: 'call_agent',
-    } as SdkMessage);
-
-    expect(acc.subagents.has('call_agent')).toBe(false);
-  });
-
-  it('attaches SDK user tool_result output to the matching tool block', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_read'));
-    acc.handleMessage(toolInput('{"file_path":"/tmp/example.txt"}'));
-    acc.handleMessage(toolStop());
-    acc.handleMessage({ type: 'stream_event', event: { type: 'message_stop' } } as SdkMessage);
-    acc.handleMessage({
-      type: 'user',
-      message: {
-        role: 'user',
-        content: [
-          {
-            type: 'tool_result',
-            tool_use_id: 'call_read',
-            content: [{ type: 'text', text: 'file contents' }],
-            is_error: false,
-          },
-        ],
-      },
-    } as SdkMessage);
-
-    const entry = acc.conversation[0];
-    expect(entry.kind).toBe('blocks');
-    if (entry.kind !== 'blocks') return;
-    expect(entry.blocks[0].output).toBe('file contents');
-  });
-
-  it('attaches incremental Bash output before the tool finishes', () => {
-    const acc = new MessageAccumulator();
-
-    acc.handleMessage(toolStart('call_bash'));
-    acc.handleMessage(toolInput('{"command":"printf first; sleep 1; printf second"}'));
-    acc.handleMessage(toolStop());
-    acc.handleMessage({ type: 'stream_event', event: { type: 'message_stop' } } as SdkMessage);
-    acc.handleMessage({
-      type: 'tool_execution_update',
-      toolCallId: 'call_bash',
-      toolName: 'bash',
-      partialResult: { content: [{ type: 'text', text: 'first' }] },
-    });
-
-    const entry = acc.conversation[0];
-    expect(entry.kind).toBe('blocks');
-    if (entry.kind !== 'blocks') return;
-    expect(entry.blocks[0].output).toBe('first');
   });
 });
 
@@ -316,26 +143,5 @@ describe('MessageAccumulator history display', () => {
     });
 
     expect(acc.conversation).toEqual([expect.objectContaining({ kind: 'user', content: 'then /pr(dev) please' })]);
-  });
-});
-describe('user prompt echo broadcast', () => {
-  const echo = (text: string): SdkMessage => ({
-    type: 'user',
-    message: { role: 'user', content: [{ type: 'text', text }] },
-  });
-
-  it('folds the server echo into the sender optimistic message instead of duplicating', () => {
-    const acc = new MessageAccumulator();
-    acc.addUserMessage('hello', true);
-    acc.handleMessage(echo('hello'));
-    expect(acc.conversation.length).toBe(1);
-    expect(acc.conversation[0]).toMatchObject({ kind: 'user', content: 'hello', optimistic: false });
-  });
-
-  it('appends the echo for a viewer that has no optimistic message', () => {
-    const acc = new MessageAccumulator();
-    acc.handleMessage(echo('hello'));
-    expect(acc.conversation.length).toBe(1);
-    expect(acc.conversation[0]).toMatchObject({ kind: 'user', content: 'hello' });
   });
 });

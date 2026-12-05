@@ -57,3 +57,44 @@ describe('persistStore', () => {
     expect(store.serialize()).toEqual([{ id: 1, archived: true }]);
   });
 });
+
+describe('persistStore hydration race', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    get.mockReset();
+    set.mockReset();
+  });
+
+  afterEach(() => {
+    vi.runOnlyPendingTimers();
+    vi.useRealTimers();
+  });
+
+  it('lets a sync that lands during the read win', async () => {
+    let resolveGet: ((value: unknown) => void) | undefined;
+    get.mockReturnValue(
+      new Promise((resolve) => {
+        resolveGet = resolve;
+      }),
+    );
+    const store = makeStore([]);
+
+    persistStore(store, 'orchestrel:cards');
+    store.hydrate([{ id: 1, archived: false }]);
+    resolveGet!([{ id: 1, archived: true }]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(store.serialize()).toEqual([{ id: 1, archived: false }]);
+  });
+
+  it('does not write while the store is empty', async () => {
+    get.mockResolvedValue(undefined);
+    const store = makeStore([]);
+
+    persistStore(store, 'orchestrel:cards');
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(set).not.toHaveBeenCalled();
+  });
+});

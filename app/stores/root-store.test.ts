@@ -140,6 +140,13 @@ function makeSyncPayload(column: Column): SyncPayload {
   };
 }
 
+async function makeStore() {
+  const { RootStore } = await import('./root-store');
+  const store = new RootStore();
+  (globalThis as { __rootStore?: unknown }).__rootStore = store;
+  return store;
+}
+
 describe('RootStore websocket reconnect sync', () => {
   beforeEach(() => {
     fakeSocket.handlers.clear();
@@ -148,6 +155,8 @@ describe('RootStore websocket reconnect sync', () => {
     fakeSocket.nextSubscribeData = undefined;
     fakeSocket.nextSubscribeResponse = undefined;
     fakeSocket.io.open.mockClear();
+    delete (globalThis as { __wsClient?: unknown }).__wsClient;
+    delete (globalThis as { __rootStore?: unknown }).__rootStore;
     vi.clearAllMocks();
     vi.resetModules();
     vi.stubGlobal(
@@ -160,8 +169,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('opens the underlying manager on forced reconnect', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
 
     fakeSocket.connected = false;
     store.ws.forceReconnect();
@@ -171,8 +179,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('refreshes cards from subscribe sync payload after reconnect', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
 
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
     store.subscribe(['running', 'review']);
@@ -186,8 +193,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('re-subscribes with the existing columns on reconnect', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     const emitWithAck = vi.spyOn(fakeSocket, 'emitWithAck');
 
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
@@ -204,8 +210,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('still reloads session subscriptions on reconnect', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     const resubscribeAll = vi.spyOn(store.sessions, 'resubscribeAll').mockResolvedValue();
 
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
@@ -220,8 +225,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('does nothing on reconnect before any board subscribe happened', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     const emitWithAck = vi.spyOn(fakeSocket, 'emitWithAck');
 
     fakeSocket.trigger('connect');
@@ -233,8 +237,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('ignores live card updates for projects absent from the visible project store', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
 
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
     store.subscribe(['running']);
@@ -251,8 +254,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('accepts live card updates for visible projects', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
 
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
     store.subscribe(['running']);
@@ -269,8 +271,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('keeps a live card update that arrives before a stale subscribe snapshot', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     const stale = makeSyncPayload('running');
     stale.cards = [];
     let resolveSubscribe: (value: AckResponse) => void = () => {};
@@ -304,8 +305,7 @@ describe('RootStore websocket reconnect sync', () => {
   }
 
   async function reviewTransition() {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     fakeSocket.nextSubscribeData = makeSyncPayload('running');
     store.subscribe(['running', 'review']);
     await waitFor(() => expect(store.cards.getCard(42)?.column).toBe('running'));
@@ -335,8 +335,7 @@ describe('RootStore websocket reconnect sync', () => {
   });
 
   it('filters subscribe sync cards through the visible project store', async () => {
-    const { RootStore } = await import('./root-store');
-    const store = new RootStore();
+    const store = await makeStore();
     const sync = makeSyncPayload('running');
     sync.cards.push({
       ...sync.cards[0],

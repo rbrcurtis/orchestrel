@@ -1,26 +1,15 @@
 import { makeAutoObservable, runInAction } from 'mobx';
 import { DEFAULT_SENTINEL } from '../../src/shared/ws-protocol';
 import type { Project, User, ThinkingLevel } from '../../src/shared/ws-protocol';
-import type { WsClient } from '../lib/ws-client';
+import { getWsClient } from '../lib/ws-client';
 
 export class ProjectStore {
   projects = new Map<number, Project>();
   users: User[] = [];
-  private _ws: WsClient | null = null;
 
   constructor() {
-    makeAutoObservable<this, '_ws'>(this, { _ws: false });
+    makeAutoObservable(this);
   }
-
-  setWs(ws: WsClient) {
-    this._ws = ws;
-  }
-  private ws(): WsClient {
-    if (!this._ws) throw new Error('WsClient not set');
-    return this._ws;
-  }
-
-  // ── Computed views ──────────────────────────────────────────────────────────
 
   getProject(id: number): Project | undefined {
     return this.projects.get(id);
@@ -54,8 +43,6 @@ export class ProjectStore {
     return this.all.filter((p) => !p.archived);
   }
 
-  // ── Hydration ───────────────────────────────────────────────────────────────
-
   hydrate(items: unknown[], replace = false, users?: User[]) {
     if (replace) this.projects.clear();
     for (const p of items) {
@@ -73,13 +60,9 @@ export class ProjectStore {
     this.projects.delete(id);
   }
 
-  // ── Persistence ─────────────────────────────────────────────────────────────
-
   serialize(): Project[] {
     return Array.from(this.projects.values());
   }
-
-  // ── Optimistic mutations ────────────────────────────────────────────────────
 
   async createProject(data: {
     name: string;
@@ -95,7 +78,7 @@ export class ProjectStore {
     nodeName?: string;
     archived?: boolean;
   }): Promise<Project> {
-    const project = (await this.ws().emit('project:create', {
+    const project = (await getWsClient().emit('project:create', {
       ...data,
       setupCommands: data.setupCommands ?? undefined,
       color: data.color ?? undefined,
@@ -124,7 +107,7 @@ export class ProjectStore {
     if (existing) runInAction(() => this.projects.set(data.id, { ...existing, ...data } as Project));
 
     try {
-      const project = (await this.ws().emit('project:update', {
+      const project = (await getWsClient().emit('project:update', {
         ...data,
         setupCommands: data.setupCommands ?? undefined,
         color: data.color ?? undefined,
@@ -144,7 +127,7 @@ export class ProjectStore {
     runInAction(() => this.projects.delete(id));
 
     try {
-      await this.ws().emit('project:delete', { id });
+      await getWsClient().emit('project:delete', { id });
     } catch (err) {
       runInAction(() => {
         if (existing) this.projects.set(id, existing);
@@ -154,10 +137,10 @@ export class ProjectStore {
   }
 
   async browse(path: string): Promise<unknown> {
-    return this.ws().emit('project:browse', { path });
+    return getWsClient().emit('project:browse', { path });
   }
 
   async mkdir(path: string): Promise<unknown> {
-    return this.ws().emit('project:mkdir', { path });
+    return getWsClient().emit('project:mkdir', { path });
   }
 }
