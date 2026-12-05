@@ -304,7 +304,7 @@ export function LazyTranscript({
       </ScrollArea>
 
       {!historyLoaded && conversation.length === 0 && (
-        <div className="absolute inset-0 flex conversation-center justify-center">
+        <div className="absolute inset-0 flex items-center justify-center">
           <svg className="size-6 animate-spin text-muted-foreground" viewBox="0 0 24 24" fill="none">
             <circle cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="2" opacity="0.25" />
             <path d="M12 2a10 10 0 0 1 10 10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
@@ -316,7 +316,7 @@ export function LazyTranscript({
         <button
           type="button"
           onClick={() => scheduleScrollToBottom('smooth')}
-          className="absolute bottom-3 right-3 size-8 flex conversation-center justify-center rounded-full bg-muted/80 border border-border text-muted-foreground shadow-md backdrop-blur-sm hover:bg-muted hover:text-foreground transition-colors"
+          className="absolute bottom-3 right-3 size-8 flex items-center justify-center rounded-full bg-muted/80 border border-border text-muted-foreground shadow-md backdrop-blur-sm hover:bg-muted hover:text-foreground transition-colors"
         >
           <ChevronDown className="size-4" />
         </button>
