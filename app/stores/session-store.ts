@@ -581,6 +581,7 @@ export class SessionStore {
   }
 
   private bufferTranscriptEvent(cardId: number, envelope: TranscriptEnvelope<TranscriptEvent>): void {
+    this.markStreaming(cardId);
     let buffer = this.liveBuffers.get(cardId);
     if (!buffer) this.liveBuffers.set(cardId, (buffer = []));
     if (buffer.length >= 2048) buffer.splice(0, buffer.length - 1);
@@ -619,10 +620,16 @@ export class SessionStore {
         if (this.hasViewer(cardId)) this.repaintLiveWindow(cardId);
       }
     }
-    if (!session.active && (sdkMsg.type === 'stream_event' || sdkMsg.type === 'assistant')) {
+    if (sdkMsg.type === 'stream_event' || sdkMsg.type === 'assistant') this.markStreaming(cardId);
+  }
+
+  private markStreaming(cardId: number): void {
+    const session = this.getOrCreate(cardId);
+    if (session.active) return;
+    runInAction(() => {
       session.active = true;
       session.status = 'running';
-    }
+    });
   }
 
   handleContextUpdated(data: ContextUpdate) {

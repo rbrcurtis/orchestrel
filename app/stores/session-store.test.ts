@@ -512,6 +512,61 @@ describe('SessionStore history loading', () => {
     expect(emit.mock.calls.filter((call) => call[0] === 'session:history-page')).toHaveLength(1);
   });
 
+  it('reloads the final turn when the view attached while the card was already running', async () => {
+    const assistantHistory = (id: string, text: string): HistoryMessage => ({
+      type: 'assistant',
+      uuid: id,
+      session_id: 'sess-mid',
+      parent_tool_use_id: null,
+      timestamp: 2,
+      message: { role: 'assistant', model: 'm', content: [{ type: 'text', text }] },
+    });
+    let page = 0;
+    const emit = vi.fn(async (event: string) => {
+      if (event !== 'session:history-page') return { messages: [] };
+      page += 1;
+      return historyPage({
+        sessionId: 'sess-mid',
+        records:
+          page === 1
+            ? [{ id: 'a:0', message: userHistory('a:0', 'the prompt') }]
+            : [
+                { id: 'a:0', message: userHistory('a:0', 'the prompt') },
+                { id: 'b:0', message: assistantHistory('b:0', 'the answer') },
+              ],
+      });
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-mid' });
+    store.addViewer(7);
+
+    await store.loadHistory(7, 'sess-mid');
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
+    });
+    store.handleAgentStatus({
+      cardId: 7,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-mid',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    await vi.waitFor(() => expect(page).toBe(2));
+
+    const texts = store
+      .getSession(7)!
+      .accumulator.conversation.flatMap((entry) =>
+        entry.kind === 'blocks'
+          ? entry.blocks.map((block) => block.content).filter((content) => content.length > 0)
+          : [],
+      );
+    expect(texts).toContain('the answer');
+  });
+
   it('still reloads when a turn ends while the same load is in flight', async () => {
     const pending: Array<(page: TranscriptHistoryPage) => void> = [];
     const emit = vi.fn((event: string) => {
