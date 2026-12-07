@@ -39,6 +39,7 @@ const configStore = {
 };
 
 const store = {
+  currentUser: { id: 1 } as { id: number } | null,
   ws: {
     connected: true,
     forceReconnect: vi.fn(),
@@ -561,5 +562,15 @@ describe('SessionView prompt submission', () => {
     await waitFor(() => {
       expect(document.activeElement).toBe(textarea);
     });
+  });
+});
+
+describe('SessionView history refresh', () => {
+  it('requests the newest page whenever the view opens, even for a loaded session', () => {
+    setDefaultState({ session: {} });
+
+    renderSessionView();
+
+    expect(sessionStore.loadHistory).toHaveBeenCalledWith(1011, '8622c811-8f13-4b6e-9046-552a33ce879b');
   });
 });

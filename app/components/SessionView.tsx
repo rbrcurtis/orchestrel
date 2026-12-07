@@ -174,22 +174,13 @@ export const SessionView = observer(function SessionView({
     };
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Load history / set up bus subscriptions on mount and when sessionId becomes available.
-  // Load history once the board has delivered a session id. The subscription is
-  // registered by the status effect below, so a render without a session id must
-  // not fetch: loadHistory() would fall back to the whole transcript, and the paged
-  // load that runs when the id arrives replaces it — the view visibly shrank.
   useEffect(() => {
     const sid = sessionStoreId ?? sessionId;
     if (!sid) return;
-    // The cache scope needs the account, and without it the load cannot read the
-    // cached page or its live replica: it would fetch everything again only to have
-    // the scope arrive too late to use. Wait for the user, then load once.
     if (!root.currentUser) return;
     if (card) {
       sessionStore.assignCacheScope(cardId, { userId: root.currentUser.id, nodeName: card.nodeName, sessionId: sid });
     }
-    if (session?.historyLoaded) return;
     sessionStore.loadHistory(cardId, sid);
   }, [cardId, sessionStoreId, sessionId, root.currentUser?.id, card?.nodeName]); // eslint-disable-line react-hooks/exhaustive-deps
 
