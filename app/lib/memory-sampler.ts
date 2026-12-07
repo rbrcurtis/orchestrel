@@ -1,3 +1,5 @@
+import { reportDiag } from './report-diag';
+
 // Renderer memory diagnostics. Samples JS heap, DOM node count, and uptime once
 // a minute and sends each sample to the existing backend log endpoint. A
 // per-load ID and client tag separate concurrent browser and Electron clients.
@@ -28,7 +30,7 @@ if (typeof window !== 'undefined') {
     // long. "bg" and "fg" show whether a reclaim happened while the app was in
     // the background; "warn" shows the OS already asked for memory.
     if (stats.event) {
-      report(
+      reportDiag(
         `ios-${stats.event} iosUp=${stats.up}s iosAvail=${mb(stats.available)}MB sysFree=${mb(stats.sysFree)}MB iosWarn=${stats.warn}`,
       );
       return;
@@ -106,7 +108,7 @@ function noteError(kind: string, detail: unknown): void {
   const msg = `${kind} ${describeError(detail)}`.replace(/\s+/g, ' ').slice(0, 700);
   clientErrors.push(msg);
   if (clientErrors.length > 4) clientErrors.shift();
-  report(`client-error ${msg} ${uiState()}`);
+  reportDiag(`client-error ${msg} ${uiState()}`);
 }
 
 function errorState(): string {
@@ -210,10 +212,10 @@ if (canReport) {
       const t = e.target instanceof HTMLElement ? e.target : null;
       const where = t ? describeTarget(t) : '?';
       const before = storeSignature();
-      report(`click on=${where} at=${Math.round(e.clientX)},${Math.round(e.clientY)} sig=${before} ${uiState()}`);
+      reportDiag(`click on=${where} at=${Math.round(e.clientX)},${Math.round(e.clientY)} sig=${before} ${uiState()}`);
       setTimeout(() => {
         const after = storeSignature();
-        if (after === before) report(`click-dead on=${where} sig=${after} ${uiState()}`);
+        if (after === before) reportDiag(`click-dead on=${where} sig=${after} ${uiState()}`);
       }, 1_200);
     },
     true,
@@ -221,14 +223,6 @@ if (canReport) {
 
   window.addEventListener('error', (e) => noteError('error', e.error ?? e.message));
   window.addEventListener('unhandledrejection', (e) => noteError('reject', (e as PromiseRejectionEvent).reason));
-}
-
-function report(line: string): void {
-  try {
-    navigator.sendBeacon('/api/pwa-log', JSON.stringify({ msg: line, ts: new Date().toISOString() }));
-  } catch {
-    // Diagnostics must not affect application behavior.
-  }
 }
 
 function sample(): void {
@@ -253,7 +247,7 @@ function sample(): void {
     : '';
   const line = `mem sid=${sessionId} ua=${clientTag()} uptime=${uptimeSec}s used=${used}MB total=${total}MB dom=${domNodes}${ios}${cache}${hold} ${uiState()} ${frameState()} ${errorState()}`;
   console.log(`[mem-sampler] ${line}`);
-  report(line);
+  reportDiag(line);
 }
 
 let started = false;

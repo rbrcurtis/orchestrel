@@ -14,6 +14,7 @@ import type { TranscriptSnapshotMessage } from '../../src/shared/orcd-protocol';
 import { appendLiveWindow, renderTranscriptWindow } from '../lib/transcript-display';
 import { collectLiveRecordIds } from '../lib/live-window';
 import { MessageAccumulator, type ConversationEntry } from '../lib/message-accumulator';
+import { reportDiag } from '../lib/report-diag';
 import { readTranscriptPage, writeTranscriptPage, type TranscriptCacheScope } from '../lib/transcript-cache';
 import type { TranscriptHistoryPage, TranscriptSessionStart } from '../../src/shared/transcript-history';
 import { TRANSCRIPT_PAGE_SIZE } from '../../src/shared/transcript-history';
@@ -113,6 +114,8 @@ export class SessionStore {
   private pendingDataRequests = observable.map<number, number>();
   private paintCostMs = 0;
   private lastLiveWrite = new Map<number, number>();
+  private liveFrames = new Map<number, number>();
+  private liveDrops = new Map<number, number>();
 
   diagStats(): Record<string, number> {
     return {
@@ -225,7 +228,7 @@ export class SessionStore {
       void this.loadLive(cardId);
       return;
     }
-    if (!this.applyTranscriptEnvelopes(replica, events)) {
+    if (!this.applyTranscriptEnvelopes(cardId, replica, events)) {
       this.replicas.delete(cardId);
       void this.loadLive(cardId);
       return;
@@ -261,13 +264,29 @@ export class SessionStore {
   }
 
   private applyTranscriptEnvelopes(
+    cardId: number,
     replica: TranscriptReplica,
     envelopes: TranscriptEnvelope<TranscriptEvent>[],
   ): boolean {
     for (const envelope of envelopes) {
-      if (replica.accept(envelope).type === 'snapshot_required') return false;
+      if (replica.accept(envelope).type === 'snapshot_required') {
+        this.liveDrops.set(cardId, (this.liveDrops.get(cardId) ?? 0) + envelopes.length);
+        return false;
+      }
     }
     return true;
+  }
+
+  private resetLiveCounters(cardId: number): void {
+    this.liveFrames.set(cardId, 0);
+    this.liveDrops.set(cardId, 0);
+  }
+
+  private reportLive(cardId: number, trace: string): void {
+    const session = this.sessions.get(cardId);
+    reportDiag(
+      `live ${trace} card=${cardId} frames=${this.liveFrames.get(cardId) ?? 0} drops=${this.liveDrops.get(cardId) ?? 0} replica=${this.replicas.has(cardId)} rows=${this.historyRowCount.get(cardId) ?? 0} conv=${session?.accumulator.conversation.length ?? 0} viewers=${this.viewers.get(cardId) ?? 0} loaded=${session?.historyLoaded ?? false}`,
+    );
   }
 
   private async loadLive(cardId: number, cursor?: TranscriptCursor): Promise<void> {
@@ -288,7 +307,7 @@ export class SessionStore {
       const events = [...captured, ...this.takeLiveBuffer(cardId)];
       if (reply?.replayed) {
         const replica = this.replicas.get(cardId);
-        if (replica && this.applyTranscriptEnvelopes(replica, events)) {
+        if (replica && this.applyTranscriptEnvelopes(cardId, replica, events)) {
           this.liveRenderStale.add(cardId);
           this.repaintLiveWindow(cardId);
           this.cacheLiveReplicaThrottled(cardId);
@@ -298,10 +317,16 @@ export class SessionStore {
         return;
       }
       const snapshot = reply?.snapshot;
-      if (!snapshot) return;
+      if (!snapshot) {
+        this.reportLive(cardId, `no-snapshot buffered=${events.length}`);
+        return;
+      }
       const replica = new TranscriptReplica();
       replica.applySnapshot(snapshot.cursor, snapshot.state);
-      if (!this.applyTranscriptEnvelopes(replica, events)) return;
+      if (!this.applyTranscriptEnvelopes(cardId, replica, events)) {
+        this.reportLive(cardId, `snapshot-rejected buffered=${events.length}`);
+        return;
+      }
       this.replicas.set(cardId, replica);
       this.liveRenderStale.add(cardId);
       if (snapshot.state.start) {
@@ -501,11 +526,19 @@ export class SessionStore {
     this.windowChanges.delete(cardId);
     this.appLines.delete(cardId);
     this.replicas.delete(cardId);
+    this.liveFrames.delete(cardId);
+    this.liveDrops.delete(cardId);
   }
 
   handleCardColumn(cardId: number, column: string, previousColumn?: string): void {
-    if (previousColumn === 'running' && column !== 'running' && this.hasViewer(cardId)) {
-      this.requestStatus(cardId).catch((err: unknown) => console.warn('[ws] status refresh failed for card', cardId, err));
+    if (previousColumn === 'running' && column !== 'running') {
+      this.reportLive(cardId, `left-running ${column}`);
+      this.resetLiveCounters(cardId);
+      if (this.hasViewer(cardId)) {
+        this.requestStatus(cardId).catch((err: unknown) =>
+          console.warn('[ws] status refresh failed for card', cardId, err),
+        );
+      }
     }
     if (STREAMING_COLUMNS.has(column)) return;
     if (previousColumn !== undefined && !STREAMING_COLUMNS.has(previousColumn)) return;
@@ -573,6 +606,7 @@ export class SessionStore {
     if (typeof msg !== 'object' || msg === null || !('type' in msg)) return;
     const raw = msg as { type: string; envelope?: TranscriptEnvelope<TranscriptEvent> };
     if (raw.type === 'user') this.userEchoSeq.set(cardId, (this.userEchoSeq.get(cardId) ?? 0) + 1);
+    this.liveFrames.set(cardId, (this.liveFrames.get(cardId) ?? 0) + 1);
     if (raw.type === 'transcript_event' && raw.envelope) {
       this.bufferTranscriptEvent(cardId, raw.envelope);
       return;
@@ -638,6 +672,7 @@ export class SessionStore {
 
   handleAgentStatus(data: AgentStatus) {
     let justEnded = false;
+    let terminalStatus: string | null = null;
     const known = this.sessions.has(data.cardId);
     runInAction(() => {
       const session = this.getOrCreate(data.cardId);
@@ -660,8 +695,13 @@ export class SessionStore {
         }
         this.stoppingCards.delete(data.cardId);
         if (known && (wasActive || turnsAdvanced) && this.subscribedCards.has(data.cardId)) justEnded = true;
+        terminalStatus = data.status;
       }
     });
+    if (terminalStatus) {
+      this.reportLive(data.cardId, `turn-end ${terminalStatus}`);
+      this.resetLiveCounters(data.cardId);
+    }
     if (justEnded) {
       this.drainLiveBuffer(data.cardId);
       this.writeLiveCache(data.cardId);

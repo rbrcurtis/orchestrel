@@ -38,6 +38,9 @@ export async function initBackend(): Promise<{
   const { createAttachmentRouter } = await import('./attachments');
   router.use(createAttachmentRouter());
 
+  const { createPwaLogRouter } = await import('./pwa-log-router');
+  router.use(createPwaLogRouter());
+
   // OpenAPI spec + Swagger UI are mounted lazily: nothing but those docs routes uses
   // either, so neither is loaded on the boot path.
   const { resolve } = await import('path');
