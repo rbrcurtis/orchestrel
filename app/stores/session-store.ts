@@ -504,6 +504,9 @@ export class SessionStore {
   }
 
   handleCardColumn(cardId: number, column: string, previousColumn?: string): void {
+    if (previousColumn === 'running' && column !== 'running' && this.hasViewer(cardId)) {
+      this.requestStatus(cardId).catch((err: unknown) => console.warn('[ws] status refresh failed for card', cardId, err));
+    }
     if (STREAMING_COLUMNS.has(column)) return;
     if (previousColumn !== undefined && !STREAMING_COLUMNS.has(previousColumn)) return;
     if (!this.subscribedCards.has(cardId) && !this.sessions.has(cardId)) return;
@@ -581,7 +584,6 @@ export class SessionStore {
   }
 
   private bufferTranscriptEvent(cardId: number, envelope: TranscriptEnvelope<TranscriptEvent>): void {
-    this.markStreaming(cardId);
     let buffer = this.liveBuffers.get(cardId);
     if (!buffer) this.liveBuffers.set(cardId, (buffer = []));
     if (buffer.length >= 2048) buffer.splice(0, buffer.length - 1);
@@ -620,16 +622,10 @@ export class SessionStore {
         if (this.hasViewer(cardId)) this.repaintLiveWindow(cardId);
       }
     }
-    if (sdkMsg.type === 'stream_event' || sdkMsg.type === 'assistant') this.markStreaming(cardId);
-  }
-
-  private markStreaming(cardId: number): void {
-    const session = this.getOrCreate(cardId);
-    if (session.active) return;
-    runInAction(() => {
+    if (!session.active && (sdkMsg.type === 'stream_event' || sdkMsg.type === 'assistant')) {
       session.active = true;
       session.status = 'running';
-    });
+    }
   }
 
   handleContextUpdated(data: ContextUpdate) {
@@ -642,9 +638,11 @@ export class SessionStore {
 
   handleAgentStatus(data: AgentStatus) {
     let justEnded = false;
+    const known = this.sessions.has(data.cardId);
     runInAction(() => {
       const session = this.getOrCreate(data.cardId);
       const wasActive = session.active;
+      const turnsAdvanced = data.turnsCompleted > session.turnsCompleted;
       session.active = data.active;
       session.status = data.status;
       session.sessionId = data.sessionId;
@@ -661,7 +659,7 @@ export class SessionStore {
           this.stopIntervals.delete(data.cardId);
         }
         this.stoppingCards.delete(data.cardId);
-        if (wasActive && this.subscribedCards.has(data.cardId)) justEnded = true;
+        if (known && (wasActive || turnsAdvanced) && this.subscribedCards.has(data.cardId)) justEnded = true;
       }
     });
     if (justEnded) {

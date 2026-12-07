@@ -887,6 +887,66 @@ describe('SessionStore stream subscriptions', () => {
   });
 });
 
+describe('SessionStore status truth', () => {
+  const terminal = {
+    cardId: 7,
+    active: false,
+    status: 'completed' as const,
+    sessionId: 'sess-truth',
+    promptsSent: 1,
+    turnsCompleted: 1,
+  };
+
+  it('does not mark a completed session running from a replayed transcript event', () => {
+    const store = new SessionStore();
+    useWs({ emit: vi.fn(async () => ({ messages: [] })) });
+    store.handleAgentStatus(terminal);
+
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-1', sequence: 9 }, event: { type: 'pi_event', event: {} } },
+    });
+
+    expect(store.getSession(7)).toMatchObject({ active: false, status: 'completed' });
+  });
+
+  it('re-reads the status when a card leaves running', () => {
+    const emit = vi.fn(async () => ({ messages: [] }));
+    const store = new SessionStore();
+    useWs({ emit });
+    store.handleAgentStatus({
+      cardId: 7,
+      active: true,
+      status: 'running',
+      sessionId: 'sess-truth',
+      promptsSent: 1,
+      turnsCompleted: 2,
+    });
+    store.addViewer(7);
+    emit.mockClear();
+
+    store.handleCardColumn(7, 'review', 'running');
+
+    expect(emit).toHaveBeenCalledWith('agent:status', { cardId: 7 });
+  });
+
+  it('reloads a turn the client never saw start when a later status reports it', async () => {
+    const emit = vi.fn(async (event: string) => {
+      if (event === 'session:history-page') return historyPage({ sessionId: 'sess-truth', records: [] });
+      return { messages: [] };
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-truth' });
+    await store.loadHistory(7, 'sess-truth');
+    emit.mockClear();
+
+    store.handleAgentStatus(terminal);
+
+    await vi.waitFor(() => expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 7, page: {} }));
+  });
+});
+
 describe('SessionStore pending request guard', () => {
   it('releases a request whose acknowledgement never arrives', async () => {
     vi.useFakeTimers();
