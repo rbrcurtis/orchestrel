@@ -5,7 +5,8 @@ import type { HistoryMessage } from './sdk-types';
 
 const LIVE_WINDOW_RECORD_LIMIT = 120;
 
-function readEntryId(recordId: string): string {
+function readEntryId(recordId: string | undefined): string {
+  if (!recordId) return '';
   const separator = recordId.indexOf(':');
   return separator < 0 ? recordId : recordId.slice(0, separator);
 }

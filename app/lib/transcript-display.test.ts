@@ -102,6 +102,16 @@ describe('renderTranscriptWindow', () => {
     expect(accumulator.conversation).toHaveLength(3);
   });
 
+  it('tolerates a history record with no uuid', () => {
+    const accumulator = new MessageAccumulator();
+    const legacy = { ...userHistory('x:0', 'legacy'), uuid: undefined } as unknown as HistoryMessage;
+
+    expect(() =>
+      renderTranscriptWindow(accumulator, [legacy, assistantHistory('a:0', 'live')], liveState(['a'])),
+    ).not.toThrow();
+    expect(userRows(accumulator)).toEqual(['legacy']);
+  });
+
   it('does not duplicate the window a second paint appends', () => {
     const accumulator = new MessageAccumulator();
     const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two')];

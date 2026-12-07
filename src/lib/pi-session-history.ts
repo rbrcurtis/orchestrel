@@ -130,17 +130,20 @@ async function buildRecords(
   const sessionStart = model
     ? { model, ...(startTimestamp != null ? { timestamp: startTimestamp } : {}) }
     : undefined;
-  if (model)
+  if (model) {
+    const initId = `${sessionId}:init`;
     records.push({
-      id: `${sessionId}:init`,
+      id: initId,
       message: {
         type: 'system',
         subtype: 'init',
+        uuid: initId,
         model,
         session_id: sessionId,
         ...(startTimestamp != null ? { timestamp: startTimestamp } : {}),
       },
     });
+  }
   const replacements = collectDisplayPrompts(entries);
   for (const entry of entries) {
     const messages = sessionEntryToContextMessages(entry);

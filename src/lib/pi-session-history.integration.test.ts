@@ -110,6 +110,7 @@ it('reports the session start alongside any window of records', async () => {
       page = await getPiSessionHistoryPage(id, dir, { before: page.before, revision: page.revision });
     }
     expect(page.records[0].id).toBe(`${id}:init`);
+    expect((page.records[0].message as { uuid?: string }).uuid).toBe(`${id}:init`);
     expect((page.records[0].message as { timestamp?: number }).timestamp).toBe(latest.sessionStart?.timestamp);
   } finally {
     await rm(dir, { recursive: true, force: true });
