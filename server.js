@@ -66,13 +66,11 @@ if (DEVELOPMENT) {
   app.use(restRouter);
 
   app.use('/assets', express.static(`${CLIENT_DIR}/assets`, { immutable: true, maxAge: '1y' }));
-  // The service worker must never be served from the HTTP cache: a stale sw.js
-  // keeps an obsolete cache name alive.
   app.use('/sw.js', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache');
     res.sendFile('sw.js', { root: CLIENT_DIR });
   });
-  app.use(express.static(CLIENT_DIR, { maxAge: '1h' }));
+  app.use(express.static(CLIENT_DIR, { index: false, maxAge: '1h' }));
 
   app.get('/{*path}', (_req, res) => {
     res.sendFile('index.html', { root: CLIENT_DIR });

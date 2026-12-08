@@ -489,7 +489,7 @@ describe('SessionStore history loading', () => {
     };
   }
 
-  it('does not fetch history twice when the same load is already in flight', async () => {
+  it('re-reads the newest page once when a card is requested again mid-load', async () => {
     const pending: Array<(page: TranscriptHistoryPage) => void> = [];
     const emit = vi.fn(async (event: string) => {
       if (event !== 'session:history-page') return { messages: [] };
@@ -507,9 +507,11 @@ describe('SessionStore history loading', () => {
     await store.loadHistory(7, 'sess-1');
     pending[0]!(historyPage({ records: [] }));
     await first;
-    await new Promise((resolve) => setTimeout(resolve, 5));
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    pending[1]!(historyPage({ records: [] }));
 
-    expect(emit.mock.calls.filter((call) => call[0] === 'session:history-page')).toHaveLength(1);
+    const pages = emit.mock.calls.filter((call) => call[0] === 'session:history-page');
+    expect(pages).toHaveLength(2);
   });
 
   it('reloads the final turn when the view attached while the card was already running', async () => {

@@ -788,6 +788,15 @@ export class SessionStore {
     sendStop();
   }
 
+  refreshCard(cardId: number, sessionId?: string | null): void {
+    this.requestStatus(cardId).catch((err: unknown) => console.warn('[ws] status refresh failed', cardId, err));
+    const id = sessionId ?? this.sessions.get(cardId)?.sessionId;
+    if (!id) return;
+    this.loadHistory(cardId, id, true).catch((err: unknown) =>
+      console.warn('[transcript] refresh failed', cardId, err),
+    );
+  }
+
   async requestStatus(cardId: number): Promise<void> {
     this.subscribedCards.add(cardId);
     await this.trackDataRequest(cardId, () => getWsClient().emit('agent:status', { cardId }));
@@ -795,11 +804,11 @@ export class SessionStore {
 
   async loadHistory(cardId: number, sessionId?: string | null, force = false): Promise<void> {
     this.cacheStats.cardLoads += 1;
-    const inFlight = this.cardLoads.get(cardId);
-    if (inFlight) {
-      if (force || (sessionId ?? null) !== inFlight.sessionId) {
-        this.queuedLoads.set(cardId, { sessionId: sessionId ?? null, force });
-      }
+    if (this.cardLoads.has(cardId)) {
+      this.queuedLoads.set(cardId, {
+        sessionId: sessionId ?? null,
+        force: force || (this.queuedLoads.get(cardId)?.force ?? false),
+      });
       return;
     }
     await this.trackDataRequest(cardId, () => this.doLoadHistory(cardId, sessionId, force));

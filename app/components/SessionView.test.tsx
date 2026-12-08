@@ -17,7 +17,7 @@ const sessionStore = {
   releaseCard: vi.fn(),
   addViewer: vi.fn(),
   removeViewer: vi.fn(),
-  requestStatus: vi.fn(),
+  refreshCard: vi.fn(),
   sendMessage: vi.fn(),
   stopSession: vi.fn(),
   compactSession: vi.fn(),
@@ -571,6 +571,6 @@ describe('SessionView history refresh', () => {
 
     renderSessionView();
 
-    expect(sessionStore.loadHistory).toHaveBeenCalledWith(1011, '8622c811-8f13-4b6e-9046-552a33ce879b');
+    expect(sessionStore.refreshCard).toHaveBeenCalledWith(1011, '8622c811-8f13-4b6e-9046-552a33ce879b');
   });
 });

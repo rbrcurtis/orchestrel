@@ -94,7 +94,7 @@ export const SessionView = observer(function SessionView({
   );
   const sessionActive = session?.active ?? false;
   const sessionStatus = session?.status ?? 'completed';
-  const sessionStoreId = session?.sessionId ?? null;
+  const activeSessionId = session?.sessionId ?? sessionId ?? null;
   // Only the live report draws the gauge. The persisted card size is written by the
   // same events but survives the session, so falling back to it renders a percentage
   // against a window that may no longer be the model's: card 3676 read 88% on a stale
@@ -140,12 +140,7 @@ export const SessionView = observer(function SessionView({
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
 
   const isStreaming = sessionActive || isStarting;
-  // The send button doubles as the card's data-in-flight indicator: it spins
-  // while the card has any server round trip outstanding — the status request
-  // and transcript load that run when the view opens, history paging, or the
-  // result of a prompt send (see the effects above) — and shows the send icon
-  // once the card's data is settled.
-  const sendButtonPending = sendPending || sessionStore.isDataPending(cardId);
+  const sendButtonBusy = sendPending || isStarting || sessionStore.isDataPending(cardId);
 
   // Register this view before the history effect below so a card with a live
   // replica repaints as soon as its view mounts. A view that is off screen keeps
@@ -159,8 +154,12 @@ export const SessionView = observer(function SessionView({
     const sync = (visible: boolean) => {
       if (visible === registered) return;
       registered = visible;
-      if (visible) sessionStore.addViewer(cardId);
-      else sessionStore.removeViewer(cardId);
+      if (visible) {
+        sessionStore.addViewer(cardId);
+        sessionStore.refreshCard(cardId);
+      } else {
+        sessionStore.removeViewer(cardId);
+      }
     };
     const el = panelRef.current;
     const observer =
@@ -174,19 +173,28 @@ export const SessionView = observer(function SessionView({
     };
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const refreshedKey = useRef<string | null>(null);
   useEffect(() => {
-    const sid = sessionStoreId ?? sessionId;
-    if (!sid) return;
     if (!root.currentUser) return;
-    if (card) {
-      sessionStore.assignCacheScope(cardId, { userId: root.currentUser.id, nodeName: card.nodeName, sessionId: sid });
+    if (activeSessionId && card) {
+      sessionStore.assignCacheScope(cardId, {
+        userId: root.currentUser.id,
+        nodeName: card.nodeName,
+        sessionId: activeSessionId,
+      });
     }
-    sessionStore.loadHistory(cardId, sid);
-  }, [cardId, sessionStoreId, sessionId, root.currentUser?.id, card?.nodeName]); // eslint-disable-line react-hooks/exhaustive-deps
+    const key = `${cardId}:${activeSessionId ?? ''}:${card?.nodeName ?? ''}`;
+    if (refreshedKey.current === key) return;
+    refreshedKey.current = key;
+    sessionStore.refreshCard(cardId, activeSessionId);
+  }, [cardId, activeSessionId, root.currentUser?.id, card?.nodeName]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Request status on mount
   useEffect(() => {
-    sessionStore.requestStatus(cardId);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') sessionStore.refreshCard(cardId);
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Release an inactive card's conversation when the view unmounts / switches
@@ -506,7 +514,7 @@ export const SessionView = observer(function SessionView({
             : undefined
         }
         onPromptSent={onPromptSent}
-        sendPending={sendButtonPending}
+        busy={sendButtonBusy}
         contextPercent={contextPercent}
         compacted={compacted}
         textareaRef={textareaRef}
@@ -571,7 +579,7 @@ function PromptInput({
   onStop,
   onCompact,
   onPromptSent,
-  sendPending,
+  busy,
   contextPercent,
   compacted,
   textareaRef,
@@ -585,7 +593,7 @@ function PromptInput({
   onStop: () => void;
   onCompact?: () => void;
   onPromptSent?: () => void;
-  sendPending: boolean;
+  busy: boolean;
   contextPercent: number | null;
   compacted: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
@@ -762,7 +770,7 @@ function PromptInput({
     };
   }, [wsClient]);
 
-  const disabled = isPending || sendPending || (!text.trim() && files.length === 0);
+  const disabled = isPending || busy || (!text.trim() && files.length === 0);
 
   return (
     <form onSubmit={handleSubmit} className="shrink-0 border-t border-border bg-muted px-3 py-2">
@@ -809,7 +817,7 @@ function PromptInput({
             <div className="flex shrink-0 flex-col items-center justify-end gap-1.5">
               <ContextGauge percent={contextPercent} compacted={compacted} onCompact={onCompact} />
               <Button type="submit" disabled={disabled} className="size-[50px] p-0 sm:size-[34px]">
-                {sendPending ? (
+                {busy ? (
                   <Loader2 className="size-5 sm:size-4 animate-spin" />
                 ) : (
                   <Send className="size-5 sm:size-4" />
