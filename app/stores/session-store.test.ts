@@ -949,6 +949,82 @@ describe('SessionStore status truth', () => {
   });
 });
 
+describe('SessionStore live replica revalidation', () => {
+  const freshSnapshot = {
+    cursor: { streamId: 'stream-2', sequence: 1 },
+    state: {
+      baseline: [
+        {
+          entryId: 'fresh',
+          entry: { id: 'fresh', type: 'message' },
+          messages: [{ role: 'user', content: 'fresh', timestamp: 9 }],
+        },
+      ],
+      baselineThrough: 0,
+      overlay: [],
+      events: [],
+    },
+  };
+
+  it('keeps the replica it already holds instead of restoring an older cached one', async () => {
+    const cacheScope = transcriptScope('sess-restore');
+    const store = new SessionStore();
+    useWs({
+      emit: vi.fn(async (event: string) =>
+        event === 'session:transcript' ? { snapshot: freshSnapshot, replayed: false } : undefined,
+      ),
+    });
+    store.assignCacheScope(7, cacheScope);
+    store.addViewer(7);
+    store.ingestSdkMessage(7, { type: 'system', subtype: 'init' });
+    store.ingestSdkMessage(7, {
+      type: 'transcript_event',
+      envelope: { cursor: { streamId: 'stream-2', sequence: 1 }, event: { type: 'pi_event', event: {} } },
+    });
+    await vi.waitFor(() => expect(userRows(store, 7)).toEqual(['fresh']));
+    const current = await readTranscriptPage(cacheScope, 'live');
+    const wrote = await writeTranscriptPage(
+      cacheScope,
+      liveCachePage('sess-restore', [['stale', 'stale']]),
+      current?.revision ?? null,
+    );
+    expect(wrote).toBe(true);
+
+    await (store as unknown as { restoreLiveReplica: (id: number, scope: unknown) => Promise<void> }).restoreLiveReplica(
+      7,
+      cacheScope,
+    );
+
+    const cursor = () =>
+      (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
+    expect(cursor()).toEqual({ streamId: 'stream-2', sequence: 1 });
+  });
+
+  it('requests a fresh snapshot when a replay arrives on a replaced stream', async () => {
+    const cacheScope = transcriptScope('sess-resync');
+    await writeTranscriptPage(cacheScope, liveCachePage('sess-resync', [['stale', 'stale']]), null);
+    const store = new SessionStore();
+    const emit = vi.fn(async (event: string, data: { cursor?: unknown }) => {
+      if (event !== 'session:transcript') return undefined;
+      if (!data.cursor) return { snapshot: freshSnapshot, replayed: false };
+      store.ingestSdkMessage(7, {
+        type: 'transcript_event',
+        envelope: { cursor: { streamId: 'stream-2', sequence: 2 }, event: { type: 'pi_event', event: {} } },
+      });
+      return { snapshot: null, replayed: true };
+    });
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+    store.addViewer(7);
+    store.ingestSdkMessage(7, { type: 'system', subtype: 'init' });
+
+    await store.loadHistory(7, 'sess-resync', true);
+
+    await vi.waitFor(() => expect(userRows(store, 7)).toEqual(['fresh']));
+    expect(emit).toHaveBeenCalledWith('session:transcript', { cardId: 7 });
+  });
+});
+
 describe('SessionStore pending request guard', () => {
   it('releases a request whose acknowledgement never arrives', async () => {
     vi.useFakeTimers();

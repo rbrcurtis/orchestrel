@@ -11,11 +11,11 @@ function readEntryId(recordId: string | undefined): string {
   return separator < 0 ? recordId : recordId.slice(0, separator);
 }
 
-function isLiveWindowBehind(history: HistoryMessage[], live: TranscriptState | undefined): boolean {
+function liveWindowIsBehind(history: HistoryMessage[], live: TranscriptState | undefined): boolean {
   if (!live || live.baseline.length === 0 || history.length === 0) return false;
-  const covered = new Set(live.baseline.map((entry) => entry.entryId));
-  if (!history.some((message) => covered.has(readEntryId(message.uuid)))) return false;
-  return !covered.has(readEntryId(history[history.length - 1].uuid));
+  const newestLiveEntry = live.baseline[live.baseline.length - 1].entryId;
+  const at = history.findIndex((message) => readEntryId(message.uuid) === newestLiveEntry);
+  return at >= 0 && at < history.length - 1;
 }
 
 interface TranscriptComposition {
@@ -25,7 +25,7 @@ interface TranscriptComposition {
 
 function composeTranscript(history: HistoryMessage[], live: TranscriptState | undefined): TranscriptComposition {
   if (!live || live.baseline.length === 0) return { history, live };
-  if (isLiveWindowBehind(history, live)) return { history, live: undefined };
+  if (liveWindowIsBehind(history, live)) return { history, live: undefined };
   const covered = collectLiveRecordIds(live);
   return { history: history.filter((message) => !covered.has(message.uuid)), live };
 }

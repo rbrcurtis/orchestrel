@@ -68,7 +68,7 @@ describe('renderTranscriptWindow', () => {
     const accumulator = new MessageAccumulator();
     const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
 
-    renderTranscriptWindow(accumulator, history, liveState(['c', 'b']));
+    renderTranscriptWindow(accumulator, history, liveState(['b', 'c']));
 
     expect(userRows(accumulator)).toEqual(['one']);
     expect(accumulator.conversation).toHaveLength(3);
@@ -100,6 +100,26 @@ describe('renderTranscriptWindow', () => {
 
     expect(userRows(accumulator)).toEqual(['one']);
     expect(accumulator.conversation).toHaveLength(3);
+  });
+
+  it('keeps a newer live window whose baseline reaches back into an older page', () => {
+    const accumulator = new MessageAccumulator();
+    const history = [userHistory('old-1:0', 'old one'), userHistory('old-2:0', 'old two')];
+
+    renderTranscriptWindow(accumulator, history, liveState(['old-1', 'new-1']));
+
+    expect(userRows(accumulator)).toEqual(['old two']);
+    expect(accumulator.conversation).toHaveLength(3);
+  });
+
+  it('drops the live window when the page has records after its newest entry', () => {
+    const accumulator = new MessageAccumulator();
+    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two')];
+
+    renderTranscriptWindow(accumulator, history, liveState(['a']));
+
+    expect(userRows(accumulator)).toEqual(['one', 'two']);
+    expect(accumulator.conversation).toHaveLength(2);
   });
 
   it('tolerates a history record with no uuid', () => {

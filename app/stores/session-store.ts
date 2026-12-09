@@ -296,6 +296,7 @@ export class SessionStore {
 
   private async doLoadLive(cardId: number, cursor?: TranscriptCursor): Promise<void> {
     this.liveRequestCards.add(cardId);
+    let resync = false;
     const scope = this.cacheScopes.get(cardId);
     const captured = this.takeLiveBuffer(cardId);
     try {
@@ -311,9 +312,11 @@ export class SessionStore {
           this.liveRenderStale.add(cardId);
           this.repaintLiveWindow(cardId);
           this.cacheLiveReplicaThrottled(cardId);
-        } else {
-          this.replicas.delete(cardId);
+          return;
         }
+        this.replicas.delete(cardId);
+        this.liveBuffers.delete(cardId);
+        resync = true;
         return;
       }
       const snapshot = reply?.snapshot;
@@ -341,6 +344,7 @@ export class SessionStore {
       console.warn('[transcript] live snapshot failed', err);
     } finally {
       this.liveRequestCards.delete(cardId);
+      if (resync) void this.loadLive(cardId);
     }
   }
 
@@ -356,6 +360,7 @@ export class SessionStore {
     if (!isLiveCacheEntry(entry)) return;
     const replica = new TranscriptReplica();
     if (replica.applySnapshot(entry.cursor, entry.state).type === 'snapshot_required') return;
+    if (this.replicas.has(cardId)) return;
     this.cacheStats.liveHits += 1;
     this.replicas.set(cardId, replica);
     this.liveRenderStale.add(cardId);
@@ -472,7 +477,12 @@ export class SessionStore {
     page: TranscriptHistoryPage,
     sessionStart?: TranscriptSessionStart,
   ): void {
-    this.ingestRecords(cardId, page.records.map((record) => record.message) as HistoryMessage[], page, sessionStart);
+    const records = page.records.map((record) => record.message) as HistoryMessage[];
+    const live = this.replicas.get(cardId)?.displayState();
+    this.ingestRecords(cardId, records, page, sessionStart);
+    reportDiag(
+      `page card=${cardId} records=${records.length} reset=${page.reset} live=${live?.baseline.length ?? 0} rows=${this.historyRowCount.get(cardId) ?? 0} conv=${this.sessions.get(cardId)?.accumulator.conversation.length ?? 0}`,
+    );
   }
 
   private ingestHistory(cardId: number, messages: unknown[], sessionStart?: TranscriptSessionStart): void {
