@@ -4,6 +4,8 @@ import { Server as IoServer } from 'socket.io';
 import type { ClientToServerEvents, ServerToClientEvents, SocketData } from '../shared/ws-protocol';
 import { startupMark } from './startup-timing';
 
+const NODE_STARTUP_BUDGET_MS = 5_000;
+
 // Production-mode backend init, used by server.js when NODE_ENV !== 'development'.
 // Mirrors the dev-mode init in ws/server.ts (wsServerPlugin) minus the Vite
 // restart-survival machinery — production runs this exactly once per process.
@@ -91,59 +93,56 @@ export async function initBackend(): Promise<{
   const nodes = loadNodeRegistry();
   startupMark(`node registry loaded (${nodes.length} nodes)`);
 
-  // Register the board/session listeners BEFORE the node loop. The loop waits on each
-  // node's connect + sync, so an unreachable node (oni over Tailscale) used to hold it
-  // for minutes and a card that entered running in that window was silently ignored —
-  // it hung in running with no session.
   registerAutoStart();
   registerWorktreeCleanup();
   registerProcessReaper();
 
-  // Projects and worktrees are shared by all three nodes, so load them once for the
-  // whole pass instead of once per node.
   const syncCtx = await createSyncContext();
   startupMark('sync context ready');
 
-  // The nodes are independent, so connect and sync them together rather than in series.
-  await Promise.all(
+  const nodesReady = Promise.all(
     nodes.map(async (node) => {
       let client = initState.getClientByNode(node.name);
       const fresh = !client;
       if (!client) {
         client = new OrcdClient({ host: node.host, port: node.port, token: node.authToken, name: node.name });
-        // Store the client BEFORE connecting. If a node's orcd isn't bound yet at
-        // startup, connect() rejects; the client auto-reconnects, so once it's
-        // stored + wired here, handlers resolve it and it works as soon as that
-        // orcd comes up.
         initState.setClientForNode(node.name, client);
       }
       const nodeClient = client;
-      // Wire the router before connecting so messages that arrive during the
-      // handshake are still routed.
       initOrcdRouter(nodeClient);
-      if (fresh) {
-        try {
-          await nodeClient.connect();
-        } catch (err) {
-          console.error(`[orcd] node ${node.name} initial connect failed (will retry):`, (err as Error).message);
-        }
-      }
-      startupMark(`node ${node.name} connected`);
-      try {
-        await syncNode(nodeClient, syncCtx);
-      } catch (err) {
-        console.error(`[startup] sync failed for ${node.name}:`, err);
-      }
-      startupMark(`node ${node.name} synced`);
       nodeClient.onReconnect(() => {
         console.log(`[orcd] node ${node.name} reconnected, syncing...`);
         syncNode(nodeClient, syncCtx).catch((e) => console.error(`[orcd] reconnect sync ${node.name}:`, e));
       });
+
+      try {
+        if (fresh) await nodeClient.connect();
+      } catch (err) {
+        console.error(`[orcd] node ${node.name} unreachable, reconnecting in the background:`, (err as Error).message);
+        return;
+      }
+      startupMark(`node ${node.name} connected`);
+      try {
+        await syncNode(nodeClient, syncCtx);
+        startupMark(`node ${node.name} synced`);
+      } catch (err) {
+        console.error(`[startup] sync failed for ${node.name}:`, err);
+      }
     }),
   );
 
+  const answered = await Promise.race([
+    nodesReady.then(() => true),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), NODE_STARTUP_BUDGET_MS).unref()),
+  ]);
+  if (!answered) {
+    console.log(
+      `[orcd] nodes still connecting after ${NODE_STARTUP_BUDGET_MS}ms; startup continues and each syncs when it connects`,
+    );
+  }
+
   console.log(`[orcd] ${nodes.length} node client(s) initialized`);
-  startupMark('all nodes synced');
+  startupMark('node startup pass complete');
 
   const { startSleepWaker } = await import('./services/sleep');
   startSleepWaker();
