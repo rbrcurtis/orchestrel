@@ -12,6 +12,10 @@ export interface OrcdClientOpts {
 type MessageHandler = (msg: OrcdMessage) => void | Promise<void>;
 
 const RECONNECT_DELAY_MS = 2_000;
+const MAX_RECONNECT_DELAY_MS = 60_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+const HELLO_TIMEOUT_MS = 15_000;
+const REQUEST_TIMEOUT_MS = 130_000;
 
 /**
  * Client for the orcd TCP socket.
@@ -29,7 +33,7 @@ export class OrcdClient {
   private connected = false;
   private hasConnectedBefore = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  /** Incremented per `connect()`; a close from an older generation is stale news. */
+  private reconnectAttempt = 0;
   private connectGeneration = 0;
   private handlers = new Set<MessageHandler>();
   private dispatchChain = Promise.resolve();
@@ -100,16 +104,26 @@ export class OrcdClient {
    * Connect to orcd. Reconnects automatically on disconnect.
    */
   connect(): Promise<void> {
-    // One socket per client. A reconnect must drop the old connection: two live
-    // sockets both dispatch every broadcast, doubling transcript traffic, and the
-    // orphan is never closed by anyone.
     this.socket?.destroy();
     this.socket = null;
     this.partialLine.length = 0;
     const generation = ++this.connectGeneration;
     return new Promise((resolve, reject) => {
       this.destroyed = false;
+      let settled = false;
+      let dialTimer: ReturnType<typeof setTimeout> | null = null;
+      const settle = (err?: Error): void => {
+        if (!settled) {
+          settled = true;
+          if (dialTimer) clearTimeout(dialTimer);
+          dialTimer = null;
+          if (err) reject(err);
+          else resolve();
+        }
+      };
       const sock = createConnection({ host: this.opts.host, port: this.opts.port }, () => {
+        if (dialTimer) clearTimeout(dialTimer);
+        dialTimer = null;
         this.connected = true;
         const isReconnect = this.hasConnectedBefore;
         this.hasConnectedBefore = true;
@@ -117,13 +131,19 @@ export class OrcdClient {
         this.sayHello()
           .then(() => {
             if (isReconnect) this.reconnectCallback?.();
-            resolve();
+            this.reconnectAttempt = 0;
+            settle();
           })
           .catch((err: Error) => {
             console.error(`[orcd-client:${this.nodeName}] hello failed:`, err.message);
-            reject(err);
+            sock.destroy();
+            settle(err);
           });
       });
+      dialTimer = setTimeout(() => {
+        sock.destroy();
+        settle(new Error(`dial timeout after ${CONNECT_TIMEOUT_MS}ms (${this.opts.host}:${this.opts.port})`));
+      }, CONNECT_TIMEOUT_MS);
 
       sock.on('data', (chunk: Buffer) => this.readChunk(chunk));
 
@@ -142,7 +162,6 @@ export class OrcdClient {
           return;
         }
         this.socket = null;
-        console.log(`[orcd-client:${this.nodeName}] disconnected, reconnecting in ${RECONNECT_DELAY_MS / 1000}s...`);
         this.scheduleReconnect();
       });
 
@@ -151,10 +170,8 @@ export class OrcdClient {
           console.error(`[orcd-client:${this.nodeName}] socket error:`, err.message);
           return;
         }
-        // 'close' follows and owns the retry — scheduling one here too made two
-        // parallel reconnect loops and leaked a socket on every failed attempt.
         if (this.socket === sock) this.socket = null;
-        reject(err);
+        settle(err);
       });
 
       this.socket = sock;
@@ -166,12 +183,15 @@ export class OrcdClient {
       console.log(`[orcd-client:${this.nodeName}] reconnect already pending or client shut down, skipping`);
       return;
     }
+    const delayMs = Math.min(RECONNECT_DELAY_MS * 2 ** this.reconnectAttempt, MAX_RECONNECT_DELAY_MS);
+    this.reconnectAttempt += 1;
+    console.log(`[orcd-client:${this.nodeName}] disconnected, reconnecting in ${delayMs / 1000}s...`);
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect().catch((err) =>
         console.error(`[orcd-client:${this.nodeName}] reconnect failed:`, (err as Error).message),
       );
-    }, RECONNECT_DELAY_MS);
+    }, delayMs);
   }
 
   /**
@@ -217,6 +237,7 @@ export class OrcdClient {
 
   disconnect(): void {
     this.destroyed = true;
+    this.reconnectAttempt = 0;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
     this.socket?.destroy();
@@ -251,7 +272,7 @@ export class OrcdClient {
     return `${this.nodeName}-${Date.now()}-${this.reqCounter++}`;
   }
 
-  private request(action: OrcdAction): Promise<OrcdMessage> {
+  private request(action: OrcdAction, timeoutMs = REQUEST_TIMEOUT_MS): Promise<OrcdMessage> {
     const requestId = this.nextRequestId();
     return new Promise((resolve, reject) => {
       if (!this.socket?.writable) {
@@ -262,7 +283,7 @@ export class OrcdClient {
       const timeout = setTimeout(() => {
         this.pending.delete(requestId);
         reject(new Error(`request timeout: ${action.action}`));
-      }, 130_000);
+      }, timeoutMs);
       this.pending.set(requestId, { resolve, reject, timeout });
       this.send({ ...action, requestId } as OrcdAction);
     });
@@ -496,7 +517,7 @@ export class OrcdClient {
    * Perform the hello handshake and cache capabilities.
    */
   async sayHello(): Promise<import('../shared/orcd-protocol').CapabilitiesMessage> {
-    const msg = await this.request({ action: 'hello', token: this.opts.token } as OrcdAction);
+    const msg = await this.request({ action: 'hello', token: this.opts.token } as OrcdAction, HELLO_TIMEOUT_MS);
     if (msg.type !== 'capabilities') throw new Error('expected capabilities reply to hello');
     this.capabilities = msg;
     return msg;
