@@ -346,7 +346,22 @@ export class MessageAccumulator {
   }
 
   appendEntries(entries: ConversationEntry[]): void {
-    this.conversation.push(...entries);
+    for (const entry of entries) {
+      const duplicate = this.conversation.some((existing) => {
+        if (existing.kind !== entry.kind || existing.timestamp !== entry.timestamp) return false;
+        if (existing.kind === 'compact' && entry.kind === 'compact') return existing.label === entry.label;
+        if (existing.kind === 'error' && entry.kind === 'error') return existing.message === entry.message;
+        return existing.kind === 'system' && entry.kind === 'system' && existing.subtype === entry.subtype;
+      });
+      if (duplicate) continue;
+      const timestamp = entry.timestamp;
+      const at =
+        timestamp == null
+          ? -1
+          : this.conversation.findIndex((existing) => existing.timestamp != null && existing.timestamp > timestamp);
+      if (at < 0) this.conversation.push(entry);
+      else this.conversation.splice(at, 0, entry);
+    }
   }
 
   trimTo(rows: number): void {

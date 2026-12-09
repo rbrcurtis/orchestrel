@@ -13,6 +13,7 @@ import { parseAppCommands } from '../../src/shared/slash-commands';
 import { withTurnDividers } from '~/lib/turn-dividers';
 import type { ConversationEntry } from '~/lib/message-accumulator';
 import { formatEntryTime } from '~/lib/entry-time';
+import { deriveSessionError } from '~/lib/derive-session-error';
 import { FileAttachments, FilePickerButton } from './FileAttachments';
 import { uploadFiles } from '~/lib/file-attachments';
 import { TYPE_FOCUS_EVENT, type TypeFocusDetail } from '~/lib/type-focus';
@@ -113,7 +114,8 @@ export const SessionView = observer(function SessionView({
   // affordances.
   const nodeOffline = !!card && !config.nodeByName(card.nodeName)?.connected;
 
-  const [notification, setNotification] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   // True while the result of a prompt send is still outstanding. The agent:send
   // ack is immediate — the server calls back before it even submits the prompt
@@ -206,9 +208,9 @@ export const SessionView = observer(function SessionView({
     };
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Card switch reset
   useEffect(() => {
-    setNotification(null);
+    setSendError(null);
+    setDismissedError(null);
     setIsStarting(false);
     setSendPending(false);
     pendingBaseline.current = null;
@@ -233,28 +235,8 @@ export const SessionView = observer(function SessionView({
     }
   }, [sessionStatus]);
 
-  // Show notification when session errors. Sticky: it survives the session's
-  // exit (and the history reload that wipes the live error entry) and only
-  // clears when the next prompt is sent, the card is switched, or it is
-  // dismissed.
-  useEffect(() => {
-    if (sessionStatus === 'errored') {
-      const last = conversation.findLast((m) => m.kind === 'error');
-      if (last && last.kind === 'error') setNotification(last.message);
-      return;
-    }
-    // A failed turn can arrive as an errored result even when the session
-    // itself exits 'completed' — surface that failure the same way.
-    const lastResult = conversation.findLast((m) => m.kind === 'result');
-    if (
-      lastResult &&
-      lastResult.kind === 'result' &&
-      lastResult.data.subtype !== 'success' &&
-      lastResult.data.subtype !== 'error_max_turns'
-    ) {
-      setNotification(lastResult.data.errorMessage?.trim() || 'Turn failed');
-    }
-  }, [sessionStatus, conversation.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const sessionError = deriveSessionError(conversation, sessionStatus);
+  const notification = sendError ?? (sessionError === dismissedError ? null : sessionError);
 
   // Compaction detection
   useEffect(() => {
@@ -279,7 +261,7 @@ export const SessionView = observer(function SessionView({
     contextTokens !== null && contextWindow !== null ? Math.min(100, (contextTokens / contextWindow) * 100) : null;
 
   async function handleSend(message: string, files?: FileRef[]) {
-    setNotification(null); // a new prompt clears any stale session error
+    setSendError(null);
     setScrollToBottomSeq((n) => n + 1);
     // Same classification the server applies: app commands (/ready, /archive,
     // /sleep, /delete) never prompt, so only real prompts wait for the echo.
@@ -295,7 +277,7 @@ export const SessionView = observer(function SessionView({
       await sessionStore.sendMessage(cardId, message, files);
       return true;
     } catch (err) {
-      setNotification(err instanceof Error ? err.message : String(err));
+      setSendError(err instanceof Error ? err.message : String(err));
       // The send failed — no result is coming for this prompt.
       pendingBaseline.current = null;
       setSendPending(false);
@@ -495,8 +477,13 @@ export const SessionView = observer(function SessionView({
       {/* Subagent activity feed */}
       <SubagentFeed subagents={subagents} />
 
-      {/* Error notification */}
-      <SessionNotification message={notification} onDismiss={() => setNotification(null)} />
+      <SessionNotification
+        message={notification}
+        onDismiss={() => {
+          setSendError(null);
+          setDismissedError(notification);
+        }}
+      />
 
       {/* Prompt input — pinned to bottom */}
       <PromptInput

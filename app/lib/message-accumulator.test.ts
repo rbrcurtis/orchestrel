@@ -145,3 +145,36 @@ describe('MessageAccumulator history display', () => {
     expect(acc.conversation).toEqual([expect.objectContaining({ kind: 'user', content: 'then /pr(dev) please' })]);
   });
 });
+
+describe('MessageAccumulator app line placement', () => {
+  it('inserts a marker where its timestamp belongs instead of at the bottom', () => {
+    const acc = new MessageAccumulator();
+    acc.conversation.push({ kind: 'user', content: 'first', timestamp: 1_000_000 });
+    acc.conversation.push({ kind: 'user', content: 'second', timestamp: 3_000_000 });
+
+    acc.appendEntries([{ kind: 'compact', label: 'Background compaction started', timestamp: 2_000_000 }]);
+
+    expect(acc.conversation.map((entry) => entry.timestamp)).toEqual([1_000_000, 2_000_000, 3_000_000]);
+  });
+
+  it('appends a marker that is newer than the feed', () => {
+    const acc = new MessageAccumulator();
+    acc.conversation.push({ kind: 'user', content: 'first', timestamp: 1_000_000 });
+
+    acc.appendEntries([{ kind: 'compact', label: 'Context compacted', timestamp: 2_000_000 }]);
+
+    expect(acc.conversation).toHaveLength(2);
+    expect(acc.conversation[1]).toMatchObject({ kind: 'compact', label: 'Context compacted' });
+  });
+
+  it('skips a marker the feed already carries', () => {
+    const acc = new MessageAccumulator();
+    const marker = { kind: 'compact', label: 'Context compacted', timestamp: 2_000_000 } as const;
+    acc.conversation.push({ kind: 'user', content: 'first', timestamp: 1_000_000 }, marker);
+
+    acc.appendEntries([{ ...marker }]);
+    acc.appendEntries([{ ...marker }]);
+
+    expect(acc.conversation).toHaveLength(2);
+  });
+});
