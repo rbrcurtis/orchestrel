@@ -25,6 +25,7 @@ const STREAMING_COLUMNS = new Set(['running', 'review']);
 const TRANSCRIPT_OWNED_MESSAGES = new Set(['stream_event', 'assistant', 'user', 'result', 'status']);
 const REQUEST_GUARD_MS = 90_000;
 const LIVE_CACHE_MS = 5000;
+const TAIL_CATCHUP_PAGES = 3;
 
 export interface SessionState {
   active: boolean;
@@ -724,7 +725,10 @@ export class SessionStore {
         if (force) void this.loadLive(cardId, replica.currentCursor());
       }
       if (!sessionId) return;
-      const page = await loadNewestPage(cardId, sessionId, scope);
+      const shown = this.projection(cardId)?.historyPage;
+      const page =
+        (shown?.sessionId === sessionId ? await this.extendHistoryTail(cardId, shown, sessionId, scope) : undefined) ??
+        (await loadNewestPage(cardId, sessionId, scope));
       if (!page || this.cacheScopes.get(cardId) !== scope) return;
       const projection = this.projection(cardId);
       const live = projection?.replica;
@@ -735,10 +739,49 @@ export class SessionStore {
         this.liveRenderStale.add(cardId);
         void this.loadLive(cardId, cursor);
       }
-      this.applyPage(cardId, page, page.sessionStart);
+      if (page !== shown) this.applyPage(cardId, page, page.sessionStart);
     } finally {
       this.stepCardLoad(cardId);
     }
+  }
+
+  private async extendHistoryTail(
+    cardId: number,
+    start: TranscriptHistoryPage,
+    sessionId: string,
+    scope: TranscriptCacheScope | undefined,
+  ): Promise<TranscriptHistoryPage | undefined> {
+    let page = start;
+    let fetched = 0;
+    while (page.hasNewer && fetched < TAIL_CATCHUP_PAGES) {
+      const result = await loadPageRange(cardId, page, 'newer', scope);
+      if (!result || this.cacheScopes.get(cardId) !== scope) return undefined;
+      page = {
+        ...result,
+        records: [...page.records, ...result.records],
+        before: page.before,
+        prefix: page.prefix,
+        hasOlder: page.hasOlder,
+      };
+      fetched += 1;
+    }
+    if (page.hasNewer) return loadNewestPage(cardId, sessionId, scope);
+    const newest = await loadNewestPage(cardId, sessionId, scope);
+    if (!newest || this.cacheScopes.get(cardId) !== scope) return undefined;
+    const first = newest.records[0]?.id;
+    const spliceAt = first ? page.records.findIndex((record) => record.id === first) : -1;
+    if (spliceAt < 0) return newest;
+    const records = [...page.records.slice(0, spliceAt), ...newest.records];
+    const unchanged =
+      records.length === page.records.length && records.every((record, index) => record.id === page.records[index]?.id);
+    if (unchanged) return start;
+    return {
+      ...newest,
+      records,
+      before: page.before,
+      prefix: page.prefix,
+      hasOlder: page.hasOlder,
+    };
   }
 
   private stepCardLoad(cardId: number): void {

@@ -124,6 +124,30 @@ describe('renderTranscriptWindow', () => {
     expect(accumulator.conversation).toHaveLength(2);
   });
 
+  it('renders every live record it covers when baseline and overlay exceed the window', () => {
+    const accumulator = new MessageAccumulator();
+    const entryIds = Array.from({ length: 100 }, (_, index) => `e${index}`);
+    const state: TranscriptState = {
+      ...liveState(entryIds),
+      overlay: Array.from({ length: 40 }, (_, index) => ({
+        lifecycleId: `o${index}`,
+        startSequence: 0,
+        message: assistantMessage(`overlay ${index}`),
+        toolInput: {},
+      })),
+    };
+    const history = entryIds.map((entryId, index) => assistantHistory(`${entryId}:0`, `baseline ${index}`, index));
+
+    renderTranscriptWindow(accumulator, history, state);
+
+    const texts = accumulator.conversation.flatMap((entry) =>
+      entry.kind === 'blocks' ? entry.blocks.map((block) => block.content).filter((content) => content.length > 0) : [],
+    );
+    expect(texts).toHaveLength(140);
+    expect(texts).toContain('baseline 0');
+    expect(texts).toContain('overlay 39');
+  });
+
   it('tolerates a history record with no uuid', () => {
     const accumulator = new MessageAccumulator();
     const legacy = { ...userHistory('x:0', 'legacy'), uuid: undefined } as unknown as HistoryMessage;

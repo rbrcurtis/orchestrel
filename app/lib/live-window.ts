@@ -1,11 +1,24 @@
+import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { TranscriptState } from '../../src/shared/transcript-sync';
 
+const LIVE_WINDOW_RECORD_LIMIT = 120;
+
+export interface LiveWindowRecord {
+  id: string;
+  message: AgentMessage;
+}
+
+export function sliceLiveWindow(state: TranscriptState | undefined): LiveWindowRecord[] {
+  if (!state) return [];
+  const records = [
+    ...state.baseline.flatMap((entry) =>
+      entry.messages.map((message, part) => ({ id: `${entry.entryId}:${part}`, message })),
+    ),
+    ...state.overlay.map((entry) => ({ id: entry.lifecycleId, message: entry.message })),
+  ];
+  return records.slice(-LIVE_WINDOW_RECORD_LIMIT);
+}
+
 export function collectLiveRecordIds(state: TranscriptState | undefined): Set<string> {
-  const ids = new Set<string>();
-  if (!state) return ids;
-  for (const entry of state.baseline) {
-    for (let part = 0; part < entry.messages.length; part++) ids.add(`${entry.entryId}:${part}`);
-  }
-  for (const entry of state.overlay) ids.add(entry.lifecycleId);
-  return ids;
+  return new Set(sliceLiveWindow(state).map((record) => record.id));
 }

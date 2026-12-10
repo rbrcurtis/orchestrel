@@ -393,6 +393,45 @@ describe('SessionStore transcript paging', () => {
     expect(store.getSession(7)!.transcript.hasOlderHistory).toBe(false);
     expect(store.getSession(7)!.transcript.hasNewerHistory).toBe(false);
   });
+
+  it('keeps the loaded older pages when a refresh picks up a new tail', async () => {
+    let newest = [
+      { id: 'id3', sequence: 0, message: userHistory('id3', 'three') },
+      { id: 'id4', sequence: 0, message: userHistory('id4', 'four') },
+    ];
+    const older = historyPage({
+      records: [
+        { id: 'id1', sequence: 0, message: userHistory('id1', 'one') },
+        { id: 'id2', sequence: 0, message: userHistory('id2', 'two') },
+      ],
+      before: 'id1',
+      after: 'id2',
+      hasNewer: true,
+    });
+    const emit = vi.fn(async (event: string, data: { page?: { before?: string; after?: string } }) => {
+      if (event !== 'session:history-page') return undefined;
+      const request = data.page ?? {};
+      if (request.before) return older;
+      const tail = request.after
+        ? newest.slice(newest.findIndex((record) => record.id === request.after) + 1)
+        : newest;
+      return historyPage({ records: tail, before: tail[0]?.id ?? null, after: tail.at(-1)?.id ?? null });
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
+
+    await store.loadHistory(7, 'sess-1');
+    await store.loadOlderHistory(7);
+    newest = [...newest, { id: 'id5', sequence: 0, message: userHistory('id5', 'five') }];
+    await store.loadHistory(7, 'sess-1');
+
+    const contents = store
+      .getSession(7)!
+      .transcript.accumulator.conversation.filter((e) => e.kind === 'user')
+      .map((e) => (e.kind === 'user' ? e.content : ''));
+    expect(contents).toEqual(['one', 'two', 'three', 'four', 'five']);
+  });
 });
 
 describe('SessionStore stop retries', () => {

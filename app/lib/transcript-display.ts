@@ -1,9 +1,7 @@
 import type { TranscriptState } from '../../src/shared/transcript-sync';
-import { collectLiveRecordIds } from './live-window';
+import { sliceLiveWindow } from './live-window';
 import { MessageAccumulator } from './message-accumulator';
 import type { HistoryMessage } from './sdk-types';
-
-const LIVE_WINDOW_RECORD_LIMIT = 120;
 
 function liveWindowIsBehind(history: HistoryMessage[], live: TranscriptState | undefined): boolean {
   if (!live || live.baseline.length === 0 || history.length === 0) return false;
@@ -16,12 +14,7 @@ function liveWindowIsBehind(history: HistoryMessage[], live: TranscriptState | u
 }
 
 export function appendLiveWindow(accumulator: MessageAccumulator, state: TranscriptState): void {
-  const records = [
-    ...state.baseline.flatMap((entry) =>
-      entry.messages.map((message, part) => ({ id: `${entry.entryId}:${part}`, message })),
-    ),
-    ...state.overlay.map((entry) => ({ id: entry.lifecycleId, message: entry.message })),
-  ].slice(-LIVE_WINDOW_RECORD_LIMIT);
+  const records = sliceLiveWindow(state);
   for (const { id, message } of records) {
     const base = {
       uuid: id,
@@ -79,7 +72,7 @@ export function renderTranscriptWindow(
   live: TranscriptState | undefined,
 ): number {
   const liveWindow = live && !liveWindowIsBehind(history, live) ? live : undefined;
-  const covered = new Set(liveWindow ? collectLiveRecordIds(liveWindow) : []);
+  const covered = new Set(liveWindow ? sliceLiveWindow(liveWindow).map((record) => record.id) : []);
   accumulator.clear();
   for (const message of history) {
     if (!covered.has(message.uuid)) accumulator.handleHistoryMessage(message);
