@@ -11,7 +11,6 @@ export interface TranscriptHistoryRequest {
   before?: string;
   after?: string;
   prefix?: string;
-  anchorOnly?: boolean;
 }
 
 export interface TranscriptSessionStart {

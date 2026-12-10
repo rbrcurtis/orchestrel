@@ -74,7 +74,7 @@ export async function loadPageRange(
     cardId,
     direction === 'older'
       ? { before: cursor, revision: page.revision }
-      : { after: cursor, prefix: page.prefix, revision: page.revision, anchorOnly: true },
+      : { after: cursor, prefix: page.prefix, revision: page.revision },
   );
   if (!result || result.reset) return undefined;
   if (scope && !cached) {

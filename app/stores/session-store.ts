@@ -765,9 +765,9 @@ export class SessionStore {
       };
       fetched += 1;
     }
-    if (page.hasNewer) return loadNewestPage(cardId, sessionId, scope);
     const newest = await loadNewestPage(cardId, sessionId, scope);
     if (!newest || this.cacheScopes.get(cardId) !== scope) return undefined;
+    if (page.hasNewer) return newest;
     const first = newest.records[0]?.id;
     const spliceAt = first ? page.records.findIndex((record) => record.id === first) : -1;
     if (spliceAt < 0) return newest;
