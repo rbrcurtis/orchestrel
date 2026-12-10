@@ -66,7 +66,7 @@ const ChatCardView = observer(function ChatCardView() {
 
   const regenerateTitle = async () => {
     const excerpt =
-      recentUserText(sessionStore.getSession(activeCard.id)?.accumulator.conversation ?? []) ||
+      recentUserText(sessionStore.getSession(activeCard.id)?.transcript.conversation ?? []) ||
       activeCard.description.trim();
     if (!excerpt) return;
     setRegeneratingTitle(true);

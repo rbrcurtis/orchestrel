@@ -53,10 +53,9 @@ export const SessionView = observer(function SessionView({
 
   const session = sessionStore.getSession(cardId);
   const card = cardStore.getCard(cardId);
-  const conversation = session?.accumulator.conversation ?? NO_CONVERSATION;
+  const transcript = session?.transcript;
+  const conversation = transcript?.conversation ?? NO_CONVERSATION;
   const initialPrompt = card?.description.trim() ?? '';
-  // The card description is the initial prompt. For new sessions it's also the first
-  // message in the loaded history, so prepending unconditionally would render it twice.
   const firstUserEntry = conversation.find((entry) => entry.kind === 'user');
   const historyStartsWithPrompt = firstUserEntry?.content.trim() === initialPrompt;
   const cardCreatedAt = card?.createdAt;
@@ -74,13 +73,8 @@ export const SessionView = observer(function SessionView({
         : conversation,
     [initialPrompt, historyStartsWithPrompt, conversation, cardCreatedAt],
   );
-  // A turn begins at the prompt: the divider above each prompt marks it.
   const transcriptConversation = useMemo(() => withTurnDividers(visibleConversation), [visibleConversation]);
-  // Record 0 of the transcript — the "Session started" divider — is never in the
-  // window: a history page starts at the tail, and the live baseline is truncated.
-  // It renders as the transcript's first row from the session's start metadata, and
-  // stands aside when a window does reach the real init record.
-  const sessionStart = session?.sessionStart;
+  const sessionStart = transcript?.sessionStart;
   const hasInitRecord = conversation.some((entry) => entry.kind === 'system' && entry.subtype === 'init');
   const sessionStartTime = formatEntryTime(sessionStart?.timestamp);
   const sessionStartRow = sessionStart && !hasInitRecord && (
@@ -96,46 +90,24 @@ export const SessionView = observer(function SessionView({
   const sessionActive = session?.active ?? false;
   const sessionStatus = session?.status ?? 'completed';
   const activeSessionId = session?.sessionId ?? sessionId ?? null;
-  // Only the live report draws the gauge. The persisted card size is written by the
-  // same events but survives the session, so falling back to it renders a percentage
-  // against a window that may no longer be the model's: card 3676 read 88% on a stale
-  // 200k denominator while orcd was compacting against the live 500k window (35%).
-  // No live report means the size is unknown, and the gauge shows that.
   const contextTokens = session?.contextTokens ?? null;
   const contextWindow = session?.contextWindow ?? null;
-  const subagents = session?.accumulator.subagents ?? new Map();
+  const subagents = transcript?.subagents ?? new Map();
   const bgcInProgress = session?.bgcInProgress ?? false;
   const compactInProgress = session?.compactInProgress ?? false;
 
   const isStopping = sessionStore.stoppingCards.has(cardId);
 
-  // The agent runs on the card's node. When that node is offline the session
-  // can't be driven — keep the loaded transcript read-only and disable all action
-  // affordances.
   const nodeOffline = !!card && !config.nodeByName(card.nodeName)?.connected;
 
   const [sendError, setSendError] = useState<string | null>(null);
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
-  // True while the result of a prompt send is still outstanding. The agent:send
-  // ack is immediate — the server calls back before it even submits the prompt
-  // — and the first card:updated is only the preemptive running-column move,
-  // so neither marks "the server did the thing". The real signals are later:
-  //   • a prompt: the backend's user-echo broadcast, emitted once it has
-  //     accepted the prompt (after the session message/create call) — seconds
-  //     for a cold session start
-  //   • a command-only message (/ready, /archive, /sleep): the card:updated
-  //     carrying the column move
-  // A fallback timeout keeps the spinner from sticking.
   const [sendPending, setSendPending] = useState(false);
-  // What "the result arrived" means for this send: the echo sequence and card
-  // state at send time, and whether the message prompts at all.
   const pendingBaseline = useRef<{ echoSeq: number; cardUpdatedAt: string | null; prompt: boolean } | null>(null);
   const prevConvLen = useRef(0);
   const [compacted, setCompacted] = useState(false);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
-  // Bumped on every send so the transcript follows the prompt the reader
-  // just sent, even from a manual scroll-up.
   const [scrollToBottomSeq, setScrollToBottomSeq] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -144,12 +116,6 @@ export const SessionView = observer(function SessionView({
   const isStreaming = sessionActive || isStarting;
   const sendButtonBusy = sendPending || isStarting || sessionStore.isDataPending(cardId);
 
-  // Register this view before the history effect below so a card with a live
-  // replica repaints as soon as its view mounts. A view that is off screen keeps
-  // its subscription but stops repainting: the board holds more column slots than
-  // a tablet can show, and every live event repaints every registered view, so
-  // painting the hidden ones costs memory the WebView never gets back. Scrolling a
-  // slot back into view registers it again, and addViewer repaints it at once.
   useEffect(() => {
     sessionStore.addViewer(cardId);
     let registered = true;
@@ -199,9 +165,6 @@ export const SessionView = observer(function SessionView({
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Release an inactive card's conversation when the view unmounts / switches
-  // away. It reloads from authoritative server history when reopened. Keyed on
-  // cardId alone so it fires only on a real card change, not when sessionId resolves.
   useEffect(() => {
     return () => {
       sessionStore.releaseCard(cardId);
@@ -215,7 +178,7 @@ export const SessionView = observer(function SessionView({
     setSendPending(false);
     pendingBaseline.current = null;
     setCompacted(false);
-    prevConvLen.current = 0; // ensure scroll-to-bottom fires for the new card
+    prevConvLen.current = 0;
   }, [cardId]);
 
   useEffect(() => {
@@ -223,7 +186,6 @@ export const SessionView = observer(function SessionView({
     requestAnimationFrame(() => textareaRef.current?.focus());
   }, [promptFocusSeq]);
 
-  // Clear isStarting on status transition
   useEffect(() => {
     if (
       sessionStatus === 'running' ||
@@ -238,7 +200,6 @@ export const SessionView = observer(function SessionView({
   const sessionError = deriveSessionError(conversation, sessionStatus);
   const notification = sendError ?? (sessionError === dismissedError ? null : sessionError);
 
-  // Compaction detection
   useEffect(() => {
     const len = conversation.length;
     if (len === 0) {
@@ -253,18 +214,12 @@ export const SessionView = observer(function SessionView({
     prevConvLen.current = len;
   }, [conversation.length]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // After reconnect history reload: scroll to bottom once history re-ingests.
-  // historyLoaded transitions false→true when resubscribeAll clears + reloads.
-  const historyLoaded = session?.historyLoaded ?? false;
-
   const contextPercent =
     contextTokens !== null && contextWindow !== null ? Math.min(100, (contextTokens / contextWindow) * 100) : null;
 
   async function handleSend(message: string, files?: FileRef[]) {
     setSendError(null);
     setScrollToBottomSeq((n) => n + 1);
-    // Same classification the server applies: app commands (/ready, /archive,
-    // /sleep, /delete) never prompt, so only real prompts wait for the echo.
     const { text, action } = parseAppCommands(message);
     const prompt = action !== 'delete' && action !== 'sleep' && (text.trim().length > 0 || (files?.length ?? 0) > 0);
     pendingBaseline.current = {
@@ -278,18 +233,12 @@ export const SessionView = observer(function SessionView({
       return true;
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
-      // The send failed — no result is coming for this prompt.
       pendingBaseline.current = null;
       setSendPending(false);
       return false;
     }
   }
 
-  // Clear the spinner when the result of the send lands. Prompts resolve when
-  // the server's user-echo arrives (the prompt was actually accepted); command
-  // moves resolve on the card:updated with the new column. An errored session
-  // or a deleted card settles it too. An unrelated card event that doesn't
-  // change updatedAt (model/thinking picks) leaves a prompt's spinner alone.
   const cardUpdatedAt = card?.updatedAt ?? null;
   const echoSeq = sessionStore.getUserEchoSeq(cardId);
   useEffect(() => {
@@ -305,8 +254,6 @@ export const SessionView = observer(function SessionView({
     }
   }, [sendPending, echoSeq, cardUpdatedAt, notification]);
 
-  // Safety net: if no result ever arrives (node flake, dropped echo, ...), the
-  // spinner must not stick.
   useEffect(() => {
     if (!sendPending) return;
     const id = setTimeout(() => setSendPending(false), 15_000);
@@ -332,13 +279,13 @@ export const SessionView = observer(function SessionView({
   }
 
   function handlePanelClick(e: React.MouseEvent) {
-    if (e.detail !== 1) return; // only single clicks — let double/triple clicks select text
+    if (e.detail !== 1) return;
     const down = mouseDownPos.current;
     mouseDownPos.current = null;
     if (!down) return;
     const dx = e.clientX - down.x;
     const dy = e.clientY - down.y;
-    if (dx * dx + dy * dy > 25) return; // dragged > 5px — skip
+    if (dx * dx + dy * dy > 25) return;
     const target = e.target as HTMLElement;
     if (target.closest('button, a, select, input, textarea, [role="button"], [data-interactive]')) return;
     textareaRef.current?.focus();
@@ -358,14 +305,11 @@ export const SessionView = observer(function SessionView({
       <LazyTranscript
         cardId={cardId}
         conversation={transcriptConversation}
-        windowChanged={sessionStore.windowChange(cardId)}
+        projection={transcript}
         topRow={sessionStartRow}
-        canPageNewer={sessionStore.canPageNewer(cardId)}
         onLoadNewerHistory={() => sessionStore.loadNewerHistory(cardId)}
-        canPageOlder={sessionStore.canPageOlder(cardId)}
         onLoadOlderHistory={() => sessionStore.loadOlderHistory(cardId)}
         accentColor={accentColor}
-        historyLoaded={historyLoaded}
         showScrollButton={showScrollBtn}
         onShowScrollButtonChange={handleShowScrollButtonChange}
         scrollToBottomSeq={scrollToBottomSeq}
@@ -511,7 +455,6 @@ export const SessionView = observer(function SessionView({
   );
 });
 
-// --- Status badge ---
 
 function StatusBadge({ status }: { status: string }) {
   let variant: 'default' | 'secondary' | 'destructive' | 'outline';
@@ -540,7 +483,6 @@ function StatusBadge({ status }: { status: string }) {
   );
 }
 
-// --- Session notification ---
 
 function SessionNotification({ message, onDismiss }: { message: string | null; onDismiss: () => void }) {
   if (!message) return null;
@@ -555,7 +497,6 @@ function SessionNotification({ message, onDismiss }: { message: string | null; o
   );
 }
 
-// --- Prompt input ---
 
 function PromptInput({
   cardId,
@@ -598,10 +539,8 @@ function PromptInput({
   const [fileErrors, setFileErrors] = useState<string[]>([]);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const ref = textareaRef ?? localRef;
-  // Mirror of the current text, readable after an optimistic clear.
   const textRef = useRef(text);
 
-  // Sync text to localStorage on every change
   function updateText(val: string) {
     textRef.current = val;
     setText(val);
@@ -613,7 +552,6 @@ function PromptInput({
     }
   }
 
-  // Reload draft when switching cards
   useEffect(() => {
     let stored = '';
     try {
@@ -625,9 +563,6 @@ function PromptInput({
     setText(stored);
   }, [storageKey]);
 
-  // Type-to-focus: board/chat global shortcuts dispatch this when the user
-  // starts typing while this session is presented but its prompt is not
-  // focused. Focus and apply the typed character so typing just continues.
   useEffect(() => {
     function handler(e: Event) {
       const { cardId: id, char } = (e as CustomEvent<TypeFocusDetail>).detail;
@@ -635,7 +570,6 @@ function PromptInput({
       const ta = ref.current;
       if (!ta) return;
       ta.focus();
-      // Continue at the end of any existing draft.
       const next = ta.value + char;
       updateText(next);
       requestAnimationFrame(() => {
@@ -653,12 +587,6 @@ function PromptInput({
 
     setFileErrors([]);
 
-    // Clear the prompt the moment Enter is pressed, not when the server ack
-    // lands. sendMessage echoes the message and flips the card to running
-    // synchronously, so the log is already updated; waiting on the round trip
-    // leaves the text sitting in the box while the board is under load.
-    // Attachment uploads stay non-optimistic — an upload failure must not drop
-    // files the user can no longer see.
     const draft = files.length === 0 ? text : '';
     if (draft) updateText('');
 
@@ -675,23 +603,15 @@ function PromptInput({
       sent = await onSend(trimmed);
     }
     if (!sent) {
-      // Put the cleared draft back unless the user already typed something new.
       if (draft && !textRef.current) updateText(draft);
       return;
     }
     updateText('');
     setFiles([]);
     onPromptSent?.();
-    // /sleep parks the card in ready — the ferris wheel never presents ready
-    // — so tell the board to release the slot holding this card, the same as
-    // Ctrl+A/Ctrl+D do for archive/done.
     if (parseAppCommands(trimmed).action === 'sleep') {
       window.dispatchEvent(new CustomEvent('orchestrel:card-slept', { detail: { cardId } }));
     }
-    // Blur AFTER send completes — send is near-instant (WebSocket) but
-    // must finish before blur clears focus lock, so the card's column
-    // update from the server triggers event-driven recalc cleanly.
-    // Chat keeps focus because follow-up messages are conversational.
     if (!keepFocusAfterSend) ref.current?.blur();
   }
 
@@ -701,10 +621,6 @@ function PromptInput({
         e.preventDefault();
         onStop();
       } else {
-        // Not running: Escape releases the prompt and activates the ferris
-        // wheel. Blur first, then re-dispatch from the body so the board's
-        // global Escape handler runs its release logic (it skips events
-        // targeted at inputs).
         ref.current?.blur();
         document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       }
@@ -725,7 +641,6 @@ function PromptInput({
       if (!ta) return;
       const pos = ta.selectionStart;
       const before = text.slice(0, pos);
-      // Skip trailing whitespace, then delete word chars
       const m = before.match(/(\S+\s*)$/);
       const del = m ? m[1].length : 0;
       if (del > 0) {
@@ -743,11 +658,9 @@ function PromptInput({
     }
   }
 
-  // Track WS connection state for reconnect button
   const { ws: wsClient } = useStore();
   const [wsConnected, setWsConnected] = useState(wsClient.connected);
   useEffect(() => {
-    // Poll connection state — WsClient.connected isn't MobX-observable
     const id = setInterval(() => setWsConnected(wsClient.connected), 500);
     const onVis = () => setWsConnected(wsClient.connected);
     document.addEventListener('visibilitychange', onVis);

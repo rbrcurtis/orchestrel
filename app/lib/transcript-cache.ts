@@ -7,8 +7,7 @@ export interface TranscriptCacheScope {
 export interface TranscriptCachePage {
   anchor: string;
   revision: string;
-  records: unknown[];
-  sessionId?: string;
+  payload: unknown;
 }
 
 interface StoredPage extends TranscriptCachePage {
@@ -18,7 +17,7 @@ interface StoredPage extends TranscriptCachePage {
   accessed: number;
 }
 
-const DB_NAME = 'orchestrel-transcripts-v3';
+const DB_NAME = 'orchestrel-transcripts-v4';
 const BUDGET = 10 * 1024 * 1024;
 let opening: Promise<IDBDatabase> | undefined;
 
@@ -64,23 +63,14 @@ export async function readTranscriptPage(
       request.onsuccess = () => {
         const page = request.result as StoredPage | undefined;
         if (!page) return;
-        if (
-          !Array.isArray(page.records) ||
-          typeof page.revision !== 'string' ||
-          (page.sessionId !== undefined && page.sessionId !== scope.sessionId)
-        ) {
+        if (typeof page.revision !== 'string') {
           store.delete(page.id);
           return;
         }
         const accessed = Date.now();
         store.put({ ...page, accessed });
         tx.objectStore('metadata').put({ id: page.id, scope: page.scope, bytes: page.bytes, accessed });
-        result = {
-          anchor: page.anchor,
-          revision: page.revision,
-          records: page.records,
-          ...(page.sessionId !== undefined ? { sessionId: page.sessionId } : {}),
-        };
+        result = { anchor: page.anchor, revision: page.revision, payload: page.payload };
       };
       tx.oncomplete = () => resolve(result);
       tx.onerror = () => reject(tx.error);

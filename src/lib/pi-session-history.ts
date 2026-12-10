@@ -37,8 +37,6 @@ function getHistoryContentBlocks(content: unknown): Array<Record<string, unknown
         input: isRecord(block.arguments) ? block.arguments : {},
       });
     } else if (block.type === 'image') {
-      // Inline base64 image data is never rendered — the transcript shows the user's
-      // text — but the fallback below would serialize megabytes of it into the page.
       blocks.push({ type: 'text', text: IMAGE_OMITTED_TEXT });
     } else {
       blocks.push({ type: 'text', text: JSON.stringify(block) });
@@ -52,10 +50,6 @@ function makeUuid(sessionId: string, idx: number): string {
   return `${sessionId}-pi-history-${idx}`;
 }
 
-// Identity of a window: the record ids that compose it. Session files are
-// append-only, so a fixed id run means a fixed window. Hashing ids instead of
-// stringify-ing record content keeps this O(n) on tiny strings — the old
-// content hash made deep paging on large sessions unreadably slow.
 /** Epoch ms of a session entry's timestamp, which Pi stores as an ISO string. */
 function entryTimestampMs(entry: unknown): number | undefined {
   if (!isRecord(entry)) return undefined;
@@ -83,14 +77,6 @@ async function fileRevision(path: string): Promise<string> {
   return hash.digest('hex');
 }
 
-// Page-building cache. The reader re-parses and re-maps the WHOLE session on
-// every page request; on the 80MB Fanless session (15.9k lines, 113
-// compactions) that measured ~2.6 s per page. The mapped records are a pure
-// function of the file bytes, so validate by mtime+size and skip the build on
-// a hit. A running session appends, which changes mtime and just rebuilds.
-// Two entries is the point: scrolling pages one session; a second monster
-// session trades it out. Bigger files aren't cached at all — an unbounded
-// record list in RAM is worse than a slow page.
 interface CachedRecords {
   mtimeMs: number;
   size: number;
@@ -102,11 +88,6 @@ const recordCache = new Map<string, CachedRecords>();
 const MAX_CACHED_RECORD_FILES = 2;
 const MAX_CACHED_RECORD_FILE_BYTES = 200 * 1024 * 1024;
 
-// Session id → file path. SessionManager.list(cwd) scans the whole session dir
-// (227 files / 240MB in /home/ryan/plans measured 1.6-1.8 s per call) and the
-// reader used to pay that on every page request. A session id maps to exactly
-// one immutable file, so resolve once and reuse; a vanished file (cleanup) just
-// re-lists and yields the empty-page path.
 const pathCache = new Map<string, string>();
 
 async function buildRecords(
@@ -115,17 +96,11 @@ async function buildRecords(
   manager: { getBranch(): SessionEntry[] },
   sessionEntryToContextMessages: (entry: SessionEntry) => unknown[],
 ): Promise<Pick<CachedRecords, 'revision' | 'records' | 'sessionStart'>> {
-  // The FULL active branch, not buildContextEntries(): that projection omits
-  // everything the latest compaction summarized, which would make pre-compaction
-  // history unpaged-able. Archived entries map identically, and each compaction
-  // entry renders as its compact marker, so the transcript reads end to end.
   const entries = manager.getBranch();
   const records: TranscriptHistoryPage['records'] = [];
   const revision = await fileRevision(path);
   const modelChange = [...entries].reverse().find((e) => e.type === 'model_change');
   const model = modelChange ? getString(modelChange.modelId) : undefined;
-  // The branch opens with the entry that named the model, so its timestamp is when
-  // that first turn started — the same instant the live init event carried.
   const startTimestamp = entryTimestampMs(modelChange) ?? entryTimestampMs(entries[0]);
   const sessionStart = model
     ? { model, ...(startTimestamp != null ? { timestamp: startTimestamp } : {}) }
@@ -134,6 +109,7 @@ async function buildRecords(
     const initId = `${sessionId}:init`;
     records.push({
       id: initId,
+      sequence: 0,
       message: {
         type: 'system',
         subtype: 'init',
@@ -161,7 +137,7 @@ async function buildRecords(
         part,
         entry.type === 'compaction' && entry.fromHook === true,
       );
-      if (isRecord(mapped)) records.push({ id, message: { ...mapped, uuid: id } });
+      if (isRecord(mapped)) records.push({ id, sequence: records.length, message: { ...mapped, uuid: id } });
     }
   }
   return { revision, records, sessionStart };
@@ -210,8 +186,6 @@ function toHistoryMessage(
   }
 
   if (message.role === 'compactionSummary') {
-    // Pi splices compactions into the context as role 'compactionSummary' — map to
-    // the same compact_boundary system event the live stream emits.
     return {
       ...base,
       type: 'system',
@@ -326,7 +300,7 @@ export async function getPiSessionHistoryPage(
       statSync(cachedPath);
       paths = [cachedPath];
     } catch {
-      pathCache.delete(pathKey); // file cleaned up — resolve again
+      pathCache.delete(pathKey);
       paths = [];
     }
   } else {
@@ -334,9 +308,6 @@ export async function getPiSessionHistoryPage(
     if (paths.length === 1) pathCache.set(pathKey, paths[0]);
   }
   if (paths.length === 0) {
-    // The session file is gone — an old card whose session was cleaned up. That is
-    // permanent, so answer with an empty page. An error here makes the client fall
-    // back to session:load on every reconnect, for a transcript that no longer exists.
     return {
       sessionId,
       revision: '',
@@ -357,7 +328,6 @@ export async function getPiSessionHistoryPage(
   let revision: string;
   let sessionStart: TranscriptHistoryPage['sessionStart'];
   if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    // LRU refresh.
     recordCache.delete(path);
     recordCache.set(path, cached);
     ({ records, revision, sessionStart } = cached);
@@ -373,11 +343,6 @@ export async function getPiSessionHistoryPage(
       recordCache.set(path, { mtimeMs: stat.mtimeMs, size: stat.size, ...built });
     }
   }
-  // Cursors are stable: the file is append-only, so a page anchored on a record
-  // id that still exists is valid no matter how much has been appended since.
-  // Only a missing cursor (rewind/branch change) warrants a reset — a revision
-  // mismatch here would wedge running sessions: every older-page request resets,
-  // the client discards the reset, and the same cursor retries forever.
   let start = 0;
   let end = records.length;
   let reset = false;

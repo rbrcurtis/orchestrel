@@ -2,7 +2,7 @@ import { makeAutoObservable, observable, runInAction } from 'mobx';
 import type { AgentStatus, ContextUpdate, FileRef } from '../../src/shared/ws-protocol';
 import { parseAppCommands } from '../../src/shared/slash-commands';
 import { getWsClient } from '../lib/ws-client';
-import type { SdkMessage, HistoryMessage } from '../lib/sdk-types';
+import type { SdkMessage } from '../lib/sdk-types';
 import { TranscriptReplica } from '../../src/shared/transcript-reducer';
 import type {
   TranscriptCursor,
@@ -11,13 +11,12 @@ import type {
   TranscriptState,
 } from '../../src/shared/transcript-sync';
 import type { TranscriptSnapshotMessage } from '../../src/shared/orcd-protocol';
-import { appendLiveWindow, renderTranscriptWindow } from '../lib/transcript-display';
-import { collectLiveRecordIds } from '../lib/live-window';
-import { MessageAccumulator, type ConversationEntry } from '../lib/message-accumulator';
+import { TranscriptProjection } from '../lib/transcript-projection';
 import { reportDiag } from '../lib/report-diag';
 import { readTranscriptPage, writeTranscriptPage, type TranscriptCacheScope } from '../lib/transcript-cache';
 import type { TranscriptHistoryPage, TranscriptSessionStart } from '../../src/shared/transcript-history';
-import { TRANSCRIPT_PAGE_SIZE } from '../../src/shared/transcript-history';
+import { loadNewestPage, loadPageRange } from '../lib/history-pages';
+import { collectLiveRecordIds } from '../lib/live-window';
 
 const STOP_ATTEMPTS = 5;
 const LIVE_PAINT_MS = 250;
@@ -26,9 +25,6 @@ const STREAMING_COLUMNS = new Set(['running', 'review']);
 const TRANSCRIPT_OWNED_MESSAGES = new Set(['stream_event', 'assistant', 'user', 'result', 'status']);
 const REQUEST_GUARD_MS = 90_000;
 const LIVE_CACHE_MS = 5000;
-const APP_LINE_LIMIT = 40;
-
-export type WindowChange = 'head' | 'tail' | 'replace';
 
 export interface SessionState {
   active: boolean;
@@ -36,18 +32,11 @@ export interface SessionState {
   sessionId: string | null;
   promptsSent: number;
   turnsCompleted: number;
-  accumulator: MessageAccumulator;
-  historyLoaded: boolean;
+  transcript: TranscriptProjection;
   contextTokens: number | null;
   contextWindow: number | null;
   bgcInProgress: boolean;
   compactInProgress: boolean;
-  sessionStart?: TranscriptSessionStart;
-}
-
-interface CardHistoryWindow {
-  records: HistoryMessage[];
-  page?: TranscriptHistoryPage;
 }
 
 interface CardLoadRequest {
@@ -71,8 +60,7 @@ function defaultSession(): SessionState {
     sessionId: null,
     promptsSent: 0,
     turnsCompleted: 0,
-    accumulator: new MessageAccumulator(),
-    historyLoaded: false,
+    transcript: new TranscriptProjection(),
     contextTokens: null,
     contextWindow: null,
     bgcInProgress: false,
@@ -98,12 +86,6 @@ export class SessionStore {
 
   private stopIntervals = new Map<number, NodeJS.Timeout>();
   private cacheScopes = new Map<number, TranscriptCacheScope>();
-  private historyWindows = new Map<number, CardHistoryWindow>();
-  private historyRowCount = new Map<number, number>();
-  private renderedHistories = new Map<number, { first: string | null; count: number }>();
-  private windowChanges = new Map<number, WindowChange>();
-  private appLines = new Map<number, ConversationEntry[]>();
-  private replicas = new Map<number, TranscriptReplica>();
   private liveBuffers = new Map<number, TranscriptEnvelope<TranscriptEvent>[]>();
   private liveRequestCards = new Set<number>();
   private liveRenderStale = new Set<number>();
@@ -120,8 +102,7 @@ export class SessionStore {
   diagStats(): Record<string, number> {
     return {
       cards: this.cacheScopes.size,
-      replicas: this.replicas.size,
-      historyWindows: this.historyWindows.size,
+      replicas: [...this.sessions.values()].filter((session) => session.transcript.replica).length,
       viewers: this.viewers.size,
       liveBuffers: this.liveBuffers.size,
       paints: this.cacheStats.paints,
@@ -136,6 +117,7 @@ export class SessionStore {
     makeAutoObservable<
       this,
       | 'stopIntervals'
+      | 'cacheScopes'
       | 'viewers'
       | 'liveBuffers'
       | 'liveRequestCards'
@@ -143,9 +125,12 @@ export class SessionStore {
       | 'scheduledPaints'
       | 'paintCostMs'
       | 'lastLiveWrite'
-      | 'historyRowCount'
+      | 'queuedLoads'
+      | 'liveFrames'
+      | 'liveDrops'
     >(this, {
       stopIntervals: false,
+      cacheScopes: false,
       viewers: false,
       liveBuffers: false,
       liveRequestCards: false,
@@ -153,39 +138,23 @@ export class SessionStore {
       scheduledPaints: false,
       paintCostMs: false,
       lastLiveWrite: false,
-      historyRowCount: false,
+      queuedLoads: false,
+      liveFrames: false,
+      liveDrops: false,
     });
   }
 
-  windowChange(cardId: number): WindowChange {
-    return this.windowChanges.get(cardId) ?? 'replace';
+  private getOrCreate(cardId: number): SessionState {
+    if (!this.sessions.has(cardId)) this.sessions.set(cardId, defaultSession());
+    return this.sessions.get(cardId)!;
   }
 
-  private renderCardTranscript(cardId: number): void {
-    const session = this.sessions.get(cardId);
-    if (!session) return;
-    const records = this.historyWindows.get(cardId)?.records ?? [];
-    const rendered = this.renderedHistories.get(cardId);
-    const first = records[0]?.uuid ?? null;
-    const windowChange: WindowChange =
-      !rendered || rendered.count === 0 || records.length === 0
-        ? 'replace'
-        : first === rendered.first
-          ? 'tail'
-          : 'head';
-    this.windowChanges.set(cardId, windowChange);
-    this.renderedHistories.set(cardId, { first, count: records.length });
-    const live = this.replicas.get(cardId)?.displayState();
-    this.historyRowCount.set(cardId, renderTranscriptWindow(session.accumulator, records, live));
-    this.appendAppLines(cardId);
-    this.liveRenderStale.delete(cardId);
+  getSession(cardId: number): SessionState | undefined {
+    return this.sessions.get(cardId);
   }
 
-  private appendAppLines(cardId: number): void {
-    const session = this.sessions.get(cardId);
-    const lines = this.appLines.get(cardId);
-    if (!session || !lines?.length) return;
-    session.accumulator.appendEntries([...lines]);
+  private projection(cardId: number): TranscriptProjection | undefined {
+    return this.sessions.get(cardId)?.transcript;
   }
 
   private repaintLiveWindow(cardId: number): void {
@@ -196,19 +165,13 @@ export class SessionStore {
         this.scheduledPaints.delete(cardId);
         this.drainLiveBuffer(cardId);
         const session = this.sessions.get(cardId);
-        const replica = this.replicas.get(cardId);
-        if (!session || !replica || !this.hasViewer(cardId)) return;
+        const projection = session?.transcript;
+        if (!session || !projection?.replica || !this.hasViewer(cardId)) return;
         const started = performance.now();
         runInAction(() => {
-          replica.trimVisible();
-          if (this.liveRenderStale.has(cardId)) {
-            this.renderCardTranscript(cardId);
-          } else {
-            session.accumulator.trimTo(this.historyRowCount.get(cardId) ?? 0);
-            appendLiveWindow(session.accumulator, replica.displayState());
-            this.appendAppLines(cardId);
-          }
-          session.historyLoaded = true;
+          if (this.liveRenderStale.delete(cardId)) projection.render();
+          else projection.repaintLive();
+          projection.historyLoaded = true;
         });
         const cost = performance.now() - started;
         this.paintCostMs = this.paintCostMs ? this.paintCostMs * 0.5 + cost * 0.5 : cost;
@@ -223,13 +186,13 @@ export class SessionStore {
     const buffer = this.liveBuffers.get(cardId);
     if (!buffer?.length) return;
     const events = buffer.splice(0, buffer.length);
-    const replica = this.replicas.get(cardId);
+    const replica = this.projection(cardId)?.replica;
     if (!replica) {
       void this.loadLive(cardId);
       return;
     }
     if (!this.applyTranscriptEnvelopes(cardId, replica, events)) {
-      this.replicas.delete(cardId);
+      this.projection(cardId)?.detachReplica();
       void this.loadLive(cardId);
       return;
     }
@@ -247,7 +210,7 @@ export class SessionStore {
 
   private writeLiveCache(cardId: number): void {
     const scope = this.cacheScopes.get(cardId);
-    const replica = this.replicas.get(cardId);
+    const replica = this.projection(cardId)?.replica;
     if (!scope || !replica) return;
     const { cursor, state } = replica.snapshot();
     if (!cursor) return;
@@ -257,7 +220,7 @@ export class SessionStore {
       const existing = await readTranscriptPage(scope, 'live');
       await writeTranscriptPage(
         scope,
-        { anchor: 'live', revision, records: [{ cursor, state }], sessionId: scope.sessionId },
+        { anchor: 'live', revision, payload: { cursor, state } },
         existing?.revision ?? null,
       );
     })().catch(() => {});
@@ -283,9 +246,16 @@ export class SessionStore {
   }
 
   private reportLive(cardId: number, trace: string): void {
-    const session = this.sessions.get(cardId);
+    const projection = this.projection(cardId)?.diag();
     reportDiag(
-      `live ${trace} card=${cardId} frames=${this.liveFrames.get(cardId) ?? 0} drops=${this.liveDrops.get(cardId) ?? 0} replica=${this.replicas.has(cardId)} rows=${this.historyRowCount.get(cardId) ?? 0} conv=${session?.accumulator.conversation.length ?? 0} viewers=${this.viewers.get(cardId) ?? 0} loaded=${session?.historyLoaded ?? false}`,
+      `live ${trace} card=${cardId} frames=${this.liveFrames.get(cardId) ?? 0} drops=${this.liveDrops.get(cardId) ?? 0} replica=${projection?.live ?? 0} rows=${projection?.rows ?? 0} conv=${projection?.conv ?? 0} viewers=${this.viewers.get(cardId) ?? 0} loaded=${projection?.loaded ?? false}`,
+    );
+  }
+
+  private reportPage(cardId: number, page: TranscriptHistoryPage): void {
+    const projection = this.projection(cardId)?.diag();
+    reportDiag(
+      `page card=${cardId} records=${page.records.length} reset=${page.reset} live=${projection?.live ?? 0} rows=${projection?.rows ?? 0} conv=${projection?.conv ?? 0}`,
     );
   }
 
@@ -307,14 +277,15 @@ export class SessionStore {
       if (this.cacheScopes.get(cardId) !== scope) return;
       const events = [...captured, ...this.takeLiveBuffer(cardId)];
       if (reply?.replayed) {
-        const replica = this.replicas.get(cardId);
-        if (replica && this.applyTranscriptEnvelopes(cardId, replica, events)) {
+        const projection = this.projection(cardId);
+        const replica = projection?.replica;
+        if (projection && replica && this.applyTranscriptEnvelopes(cardId, replica, events)) {
           this.liveRenderStale.add(cardId);
           this.repaintLiveWindow(cardId);
           this.cacheLiveReplicaThrottled(cardId);
           return;
         }
-        this.replicas.delete(cardId);
+        projection?.detachReplica();
         this.liveBuffers.delete(cardId);
         resync = true;
         return;
@@ -330,14 +301,8 @@ export class SessionStore {
         this.reportLive(cardId, `snapshot-rejected buffered=${events.length}`);
         return;
       }
-      this.replicas.set(cardId, replica);
+      this.getOrCreate(cardId).transcript.setReplica(replica);
       this.liveRenderStale.add(cardId);
-      if (snapshot.state.start) {
-        const start = snapshot.state.start;
-        runInAction(() => {
-          this.getOrCreate(cardId).sessionStart = start;
-        });
-      }
       this.repaintLiveWindow(cardId);
       this.cacheLiveReplicaThrottled(cardId);
     } catch (err) {
@@ -356,55 +321,38 @@ export class SessionStore {
 
   private async restoreLiveReplica(cardId: number, scope: TranscriptCacheScope): Promise<void> {
     const cached = await readTranscriptPage(scope, 'live');
-    const entry = cached?.records[0];
+    const entry = cached?.payload;
     if (!isLiveCacheEntry(entry)) return;
+    const projection = this.getOrCreate(cardId).transcript;
+    if (projection.replica) return;
     const replica = new TranscriptReplica();
     if (replica.applySnapshot(entry.cursor, entry.state).type === 'snapshot_required') return;
-    if (this.replicas.has(cardId)) return;
     this.cacheStats.liveHits += 1;
-    this.replicas.set(cardId, replica);
+    projection.setReplica(replica);
     this.liveRenderStale.add(cardId);
-    const start = entry.state.start;
-    if (start) {
-      runInAction(() => {
-        this.getOrCreate(cardId).sessionStart = start;
-      });
-    }
   }
 
   assignCacheScope(cardId: number, scope: TranscriptCacheScope): void {
     const previous = this.cacheScopes.get(cardId);
-    if (previous && sameScope(previous, scope)) return;
+    if (
+      previous &&
+      previous.userId === scope.userId &&
+      previous.nodeName === scope.nodeName &&
+      previous.sessionId === scope.sessionId
+    )
+      return;
     this.cacheScopes.set(cardId, scope);
     if (!previous) return;
-    this.replicas.delete(cardId);
+    this.sessions.get(cardId)?.transcript.clear();
     this.sessions.delete(cardId);
-    this.historyWindows.delete(cardId);
-    this.historyRowCount.delete(cardId);
-    this.renderedHistories.delete(cardId);
-    this.windowChanges.delete(cardId);
-    this.appLines.delete(cardId);
     this.liveRenderStale.add(cardId);
   }
 
   clearCacheIdentity(): void {
-    this.replicas.clear();
+    for (const session of this.sessions.values()) session.transcript.clear();
     this.cacheScopes.clear();
-    this.historyWindows.clear();
-    this.historyRowCount.clear();
-    this.renderedHistories.clear();
-    this.windowChanges.clear();
-    this.appLines.clear();
     this.sessions.clear();
     this.subscribedCards.clear();
-  }
-
-  canPageNewer(cardId: number): boolean {
-    return this.historyWindows.get(cardId)?.page?.hasNewer ?? false;
-  }
-
-  canPageOlder(cardId: number): boolean {
-    return this.historyWindows.get(cardId)?.page?.hasOlder ?? false;
   }
 
   async loadNewerHistory(cardId: number): Promise<void> {
@@ -416,8 +364,8 @@ export class SessionStore {
   }
 
   private async loadHistoryRange(cardId: number, direction: 'older' | 'newer'): Promise<void> {
-    const page = this.historyWindows.get(cardId)?.page;
-    if (!page?.before || !this.sessions.has(cardId) || this.cardLoads.has(cardId)) {
+    const page = this.projection(cardId)?.historyPage;
+    if (!page || !this.sessions.has(cardId) || this.cardLoads.has(cardId)) {
       console.debug('[transcript] page unavailable', cardId, direction);
       return;
     }
@@ -430,27 +378,15 @@ export class SessionStore {
     page: TranscriptHistoryPage,
   ): Promise<void> {
     const scope = this.cacheScopes.get(cardId);
-    const anchor = `${page.revision}:${direction}:${direction === 'older' ? page.before : page.after}`;
     try {
-      const cached = scope ? await readTranscriptPage(scope, anchor) : undefined;
-      const saved = cached?.records[0] as TranscriptHistoryPage | undefined;
-      const result =
-        saved?.revision === page.revision
-          ? saved
-          : ((await getWsClient().emit('session:history-page', {
-              cardId,
-              page:
-                direction === 'older'
-                  ? { before: page.before, revision: page.revision }
-                  : { after: page.after ?? undefined, prefix: page.prefix, revision: page.revision, anchorOnly: true },
-            })) as TranscriptHistoryPage | undefined);
-      if (!result || result.reset || this.pageBelongsToAnotherScope(cardId, scope)) {
+      const result = await loadPageRange(cardId, page, direction, scope);
+      if (!result || this.cacheScopes.get(cardId) !== scope) {
         console.debug('[transcript] discarded stale page', cardId, direction);
         return;
       }
-      const existing = this.historyWindows.get(cardId)?.page?.records ?? [];
+      const existing = page.records;
       const records = direction === 'older' ? [...result.records, ...existing] : [...existing, ...result.records];
-      this.ingestHistoryWindow(
+      this.applyPage(
         cardId,
         {
           ...result,
@@ -461,63 +397,20 @@ export class SessionStore {
         },
         result.sessionStart ?? page.sessionStart,
       );
-      if (scope && !cached)
-        await writeTranscriptPage(scope, { anchor, revision: result.revision, records: [result] }, null);
     } finally {
       this.stepCardLoad(cardId);
     }
   }
 
-  private pageBelongsToAnotherScope(cardId: number, scope: TranscriptCacheScope | undefined): boolean {
-    return this.cacheScopes.get(cardId) !== scope;
-  }
-
-  private ingestHistoryWindow(
+  private applyPage(
     cardId: number,
     page: TranscriptHistoryPage,
     sessionStart?: TranscriptSessionStart,
   ): void {
-    const records = page.records.map((record) => record.message) as HistoryMessage[];
-    const live = this.replicas.get(cardId)?.displayState();
-    this.ingestRecords(cardId, records, page, sessionStart);
-    reportDiag(
-      `page card=${cardId} records=${records.length} reset=${page.reset} live=${live?.baseline.length ?? 0} rows=${this.historyRowCount.get(cardId) ?? 0} conv=${this.sessions.get(cardId)?.accumulator.conversation.length ?? 0}`,
-    );
-  }
-
-  private ingestHistory(cardId: number, messages: unknown[], sessionStart?: TranscriptSessionStart): void {
-    this.ingestRecords(cardId, messages as HistoryMessage[], undefined, sessionStart);
-  }
-
-  private ingestRecords(
-    cardId: number,
-    records: HistoryMessage[],
-    page: TranscriptHistoryPage | undefined,
-    sessionStart: TranscriptSessionStart | undefined,
-  ): void {
-    this.historyWindows.set(cardId, { records, page });
     runInAction(() => {
-      const session = this.getOrCreate(cardId);
-      this.renderCardTranscript(cardId);
-      if (sessionStart) session.sessionStart = sessionStart;
-      session.historyLoaded = true;
+      this.getOrCreate(cardId).transcript.applyPage(page, sessionStart);
     });
-  }
-
-  private appendAppLine(cardId: number, line: ConversationEntry): void {
-    const lines = this.appLines.get(cardId) ?? [];
-    lines.push(line);
-    this.appLines.set(cardId, lines.slice(-APP_LINE_LIMIT));
-    this.sessions.get(cardId)?.accumulator.appendEntries([line]);
-  }
-
-  private getOrCreate(cardId: number): SessionState {
-    if (!this.sessions.has(cardId)) this.sessions.set(cardId, defaultSession());
-    return this.sessions.get(cardId)!;
-  }
-
-  getSession(cardId: number): SessionState | undefined {
-    return this.sessions.get(cardId);
+    this.reportPage(cardId, page);
   }
 
   releaseCard(cardId: number): void {
@@ -529,13 +422,8 @@ export class SessionStore {
   }
 
   private forgetCard(cardId: number): void {
+    this.sessions.get(cardId)?.transcript.clear();
     this.sessions.delete(cardId);
-    this.historyWindows.delete(cardId);
-    this.historyRowCount.delete(cardId);
-    this.renderedHistories.delete(cardId);
-    this.windowChanges.delete(cardId);
-    this.appLines.delete(cardId);
-    this.replicas.delete(cardId);
     this.liveFrames.delete(cardId);
     this.liveDrops.delete(cardId);
   }
@@ -570,7 +458,7 @@ export class SessionStore {
   addViewer(cardId: number): void {
     const count = (this.viewers.get(cardId) ?? 0) + 1;
     this.viewers.set(cardId, count);
-    if (count === 1 && this.replicas.has(cardId)) this.repaintLiveWindow(cardId);
+    if (count === 1 && this.projection(cardId)?.replica) this.repaintLiveWindow(cardId);
   }
 
   removeViewer(cardId: number): void {
@@ -632,7 +520,7 @@ export class SessionStore {
     if (!buffer) this.liveBuffers.set(cardId, (buffer = []));
     if (buffer.length >= 2048) buffer.splice(0, buffer.length - 1);
     buffer.push(envelope);
-    if (!this.replicas.has(cardId) && !this.liveRequestCards.has(cardId)) {
+    if (!this.projection(cardId)?.replica && !this.liveRequestCards.has(cardId)) {
       void this.loadLive(cardId);
       return;
     }
@@ -659,10 +547,10 @@ export class SessionStore {
     }
     if (sdkMsg.type === 'result') session.bgcInProgress = false;
     if (!TRANSCRIPT_OWNED_MESSAGES.has(sdkMsg.type)) {
-      const appended = session.accumulator.handleMessage(sdkMsg);
+      const appended = session.transcript.accumulator.handleMessage(sdkMsg);
       if (appended.length > 0) {
-        session.accumulator.trimTo(session.accumulator.conversation.length - appended.length);
-        for (const entry of appended) this.appendAppLine(cardId, entry);
+        session.transcript.accumulator.trimTo(session.transcript.conversation.length - appended.length);
+        for (const entry of appended) this.projection(cardId)?.appendAppLine(entry);
         if (this.hasViewer(cardId)) this.repaintLiveWindow(cardId);
       }
     }
@@ -697,7 +585,7 @@ export class SessionStore {
       if (data.status === 'completed' || data.status === 'stopped' || data.status === 'errored') {
         session.bgcInProgress = false;
         session.compactInProgress = false;
-        session.accumulator.clearSubagents();
+        session.transcript.accumulator.clearSubagents();
         const stopInterval = this.stopIntervals.get(data.cardId);
         if (stopInterval !== undefined) {
           clearInterval(stopInterval);
@@ -726,7 +614,7 @@ export class SessionStore {
       session.bgcInProgress = false;
       session.compactInProgress = false;
       if (session.status === 'running' || session.status === 'starting') session.status = 'completed';
-      session.accumulator.clearSubagents();
+      session.transcript.accumulator.clearSubagents();
       const stopInterval = this.stopIntervals.get(cardId);
       if (stopInterval !== undefined) {
         clearInterval(stopInterval);
@@ -744,7 +632,7 @@ export class SessionStore {
     const hasPrompt = action !== 'delete' && action !== 'sleep' && (text.trim().length > 0 || (files?.length ?? 0) > 0);
 
     if (hasPrompt) {
-      session.accumulator.addUserMessage(text, true);
+      session.transcript.accumulator.addUserMessage(text, true);
       runInAction(() => {
         session.active = true;
         session.status = 'running';
@@ -764,7 +652,7 @@ export class SessionStore {
   async compactSession(cardId: number): Promise<void> {
     const session = this.getOrCreate(cardId);
     if (session.bgcInProgress) {
-      this.appendAppLine(cardId, {
+      this.projection(cardId)?.appendAppLine({
         kind: 'compact',
         label: 'Background compaction already in progress',
         timestamp: Date.now(),
@@ -829,86 +717,28 @@ export class SessionStore {
     this.subscribedCards.add(cardId);
     const scope = this.cacheScopes.get(cardId);
     try {
-      if (!this.replicas.has(cardId) && scope) await this.restoreLiveReplica(cardId, scope);
-      if (this.replicas.has(cardId)) {
-        runInAction(() => this.renderCardTranscript(cardId));
-        if (force) void this.loadLive(cardId, this.replicas.get(cardId)!.currentCursor());
+      if (!this.projection(cardId)?.replica && scope) await this.restoreLiveReplica(cardId, scope);
+      const replica = this.projection(cardId)?.replica;
+      if (replica) {
+        runInAction(() => this.projection(cardId)?.render());
+        if (force) void this.loadLive(cardId, replica.currentCursor());
       }
-      if (sessionId) await this.loadLatestPage(cardId, sessionId, scope);
-      else await this.loadWholeTranscript(cardId, sessionId);
+      if (!sessionId) return;
+      const page = await loadNewestPage(cardId, sessionId, scope);
+      if (!page || this.cacheScopes.get(cardId) !== scope) return;
+      const projection = this.projection(cardId);
+      const live = projection?.replica;
+      const newest = page.records.at(-1)?.id;
+      const covered = live && newest ? collectLiveRecordIds(live.displayState()).has(newest) : false;
+      if (projection && live && newest && !covered) {
+        const cursor = projection.detachReplica();
+        this.liveRenderStale.add(cardId);
+        void this.loadLive(cardId, cursor);
+      }
+      this.applyPage(cardId, page, page.sessionStart);
     } finally {
       this.stepCardLoad(cardId);
     }
-  }
-
-  private async loadLatestPage(
-    cardId: number,
-    sessionId: string,
-    scope: TranscriptCacheScope | undefined,
-  ): Promise<void> {
-    const cached = scope ? await readTranscriptPage(scope, 'latest') : undefined;
-    const saved = cached?.records[0] as TranscriptHistoryPage | undefined;
-    const valid = saved?.sessionId === sessionId && Array.isArray(saved.records) ? saved : undefined;
-    if (cached) {
-      if (valid) this.cacheStats.pageHits += 1;
-      else this.cacheStats.pageMisses += 1;
-    }
-    const page = (await getWsClient()
-      .emit('session:history-page', {
-        cardId,
-        page: valid?.after ? { after: valid.after, prefix: valid.prefix, revision: valid.revision } : {},
-      })
-      .catch((err: unknown) => {
-        console.warn('[transcript] page load failed; retaining existing display', err);
-        return undefined;
-      })) as TranscriptHistoryPage | undefined;
-    if (this.pageBelongsToAnotherScope(cardId, scope)) return;
-    if (!page || page.sessionId !== sessionId) return;
-
-    const confirmed = this.mergeCachedPage(page, valid);
-    this.dropReplicaBehindPage(cardId, confirmed);
-    this.ingestHistoryWindow(cardId, confirmed, confirmed.sessionStart);
-    if (scope && (!valid || cached?.revision !== confirmed.revision)) {
-      await writeTranscriptPage(
-        scope,
-        { anchor: 'latest', revision: confirmed.revision, records: [confirmed] },
-        cached?.revision ?? null,
-      );
-    }
-  }
-
-  private mergeCachedPage(
-    page: TranscriptHistoryPage,
-    valid: TranscriptHistoryPage | undefined,
-  ): TranscriptHistoryPage {
-    if (!valid || page.reset) return page;
-    const records = [...valid.records, ...page.records].slice(-TRANSCRIPT_PAGE_SIZE);
-    return {
-      ...page,
-      records,
-      before: records[0]?.id ?? null,
-      after: records.at(-1)?.id ?? null,
-      hasOlder: valid.hasOlder || valid.records.length + page.records.length > TRANSCRIPT_PAGE_SIZE,
-    };
-  }
-
-  private dropReplicaBehindPage(cardId: number, page: TranscriptHistoryPage): void {
-    const replica = this.replicas.get(cardId);
-    const newest = page.records.at(-1)?.id;
-    if (!replica || !newest) return;
-    if (collectLiveRecordIds(replica.displayState()).has(newest)) return;
-    const cursor = replica.currentCursor();
-    this.replicas.delete(cardId);
-    this.liveRenderStale.add(cardId);
-    void this.loadLive(cardId, cursor);
-  }
-
-  private async loadWholeTranscript(cardId: number, sessionId?: string | null): Promise<void> {
-    const result = (await getWsClient().emit('session:load', {
-      cardId,
-      ...(sessionId ? { sessionId } : {}),
-    })) as { messages: unknown[] } | undefined;
-    if (result?.messages) this.ingestHistory(cardId, result.messages);
   }
 
   private stepCardLoad(cardId: number): void {
@@ -926,14 +756,10 @@ export class SessionStore {
       this.requestStatus(cardId).catch((err) => console.warn('[ws] status request failed for card', cardId, err));
       const session = this.sessions.get(cardId);
       if (!session || !this.hasViewer(cardId)) continue;
-      session.historyLoaded = false;
+      session.transcript.historyLoaded = false;
       this.loadHistory(cardId, session.sessionId, true).catch((err) =>
         console.warn('[ws] resubscribe failed for card', cardId, err),
       );
     }
   }
-}
-
-function sameScope(a: TranscriptCacheScope, b: TranscriptCacheScope): boolean {
-  return a.userId === b.userId && a.nodeName === b.nodeName && a.sessionId === b.sessionId;
 }

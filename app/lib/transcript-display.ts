@@ -5,36 +5,14 @@ import type { HistoryMessage } from './sdk-types';
 
 const LIVE_WINDOW_RECORD_LIMIT = 120;
 
-function readEntryId(recordId: string | undefined): string {
-  if (!recordId) return '';
-  const separator = recordId.indexOf(':');
-  return separator < 0 ? recordId : recordId.slice(0, separator);
-}
-
 function liveWindowIsBehind(history: HistoryMessage[], live: TranscriptState | undefined): boolean {
   if (!live || live.baseline.length === 0 || history.length === 0) return false;
+  const newestHistorySequence = history[history.length - 1].sequence;
+  if (newestHistorySequence == null) return false;
   const newestLiveEntry = live.baseline[live.baseline.length - 1].entryId;
-  const at = history.findIndex((message) => readEntryId(message.uuid) === newestLiveEntry);
-  return at >= 0 && at < history.length - 1;
-}
-
-interface TranscriptComposition {
-  history: HistoryMessage[];
-  live: TranscriptState | undefined;
-}
-
-function composeTranscript(history: HistoryMessage[], live: TranscriptState | undefined): TranscriptComposition {
-  if (!live || live.baseline.length === 0) return { history, live };
-  if (liveWindowIsBehind(history, live)) return { history, live: undefined };
-  const covered = collectLiveRecordIds(live);
-  return { history: history.filter((message) => !covered.has(message.uuid)), live };
-}
-
-function renderHistoryWindow(accumulator: MessageAccumulator, history: HistoryMessage[]): number {
-  accumulator.clear();
-  for (const message of history) accumulator.handleHistoryMessage(message);
-  accumulator.flushHistory();
-  return accumulator.conversation.length;
+  const liveSequence = history.find((message) => message.uuid.split(':')[0] === newestLiveEntry)?.sequence;
+  if (liveSequence == null) return false;
+  return liveSequence < newestHistorySequence;
 }
 
 export function appendLiveWindow(accumulator: MessageAccumulator, state: TranscriptState): void {
@@ -100,8 +78,14 @@ export function renderTranscriptWindow(
   history: HistoryMessage[],
   live: TranscriptState | undefined,
 ): number {
-  const composition = composeTranscript(history, live);
-  const rows = renderHistoryWindow(accumulator, composition.history);
-  if (composition.live) appendLiveWindow(accumulator, composition.live);
+  const liveWindow = live && !liveWindowIsBehind(history, live) ? live : undefined;
+  const covered = new Set(liveWindow ? collectLiveRecordIds(liveWindow) : []);
+  accumulator.clear();
+  for (const message of history) {
+    if (!covered.has(message.uuid)) accumulator.handleHistoryMessage(message);
+  }
+  accumulator.flushHistory();
+  const rows = accumulator.conversation.length;
+  if (liveWindow) appendLiveWindow(accumulator, liveWindow);
   return rows;
 }

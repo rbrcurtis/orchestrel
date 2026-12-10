@@ -1,6 +1,5 @@
 /** Frontend mirror of SDK message types. No SDK dependency — these are the shapes we receive over WS. */
 
-// Content blocks (inside stream_event deltas)
 
 export interface TextDelta {
   type: 'text_delta';
@@ -51,7 +50,6 @@ export interface MessageStop {
 export type StreamEvent =
   ContentBlockStart | ContentBlockDelta | ContentBlockStop | MessageStart | MessageDelta | MessageStop;
 
-// Top-level SDK message types
 
 export interface SdkSystemMessage {
   type: 'system';
@@ -112,7 +110,6 @@ export interface SdkResultMessage {
   duration_api_ms?: number;
   timestamp?: number;
   modelUsage?: Record<string, { input_tokens: number; output_tokens: number; cost_usd: number }>;
-  // Keep model_usage as alias for backwards compat with existing history
   model_usage?: Record<string, { input_tokens: number; output_tokens: number; cost_usd: number }>;
 }
 
@@ -198,13 +195,13 @@ export type SdkMessage =
   | SdkStatus
   | SdkError;
 
-// SessionMessage format returned by getSessionMessages()
 
 type HistoryTimestamp = number | string;
 
 export interface HistoryUserMessage {
   type: 'user';
   uuid: string;
+  sequence?: number;
   session_id: string;
   parent_tool_use_id: null;
   timestamp?: HistoryTimestamp;
@@ -224,6 +221,7 @@ export interface HistoryAssistantContentBlock {
 export interface HistoryAssistantMessage {
   type: 'assistant';
   uuid: string;
+  sequence?: number;
   session_id: string;
   parent_tool_use_id: null;
   timestamp?: HistoryTimestamp;
@@ -239,6 +237,7 @@ export interface HistoryAssistantMessage {
 export interface HistorySystemMessage {
   type: 'system';
   uuid: string;
+  sequence?: number;
   session_id: string;
   parent_tool_use_id: null;
   subtype?: 'init' | 'compact_boundary' | string;

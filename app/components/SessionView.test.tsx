@@ -9,9 +9,6 @@ const sessionStore = {
   getSession: vi.fn(),
   loadHistory: vi.fn(),
   assignCacheScope: vi.fn(),
-  canPageOlder: vi.fn(() => false),
-  windowChange: vi.fn(() => 'replace' as const),
-  canPageNewer: vi.fn(() => false),
   loadNewerHistory: vi.fn(),
   loadOlderHistory: vi.fn(),
   releaseCard: vi.fn(),
@@ -143,11 +140,13 @@ function setDefaultState(overrides?: { card?: Partial<Card>; session?: Record<st
     sessionId: '8622c811-8f13-4b6e-9046-552a33ce879b',
     promptsSent: 1,
     turnsCompleted: 1,
-    accumulator: {
+    transcript: {
       conversation: [],
       subagents: new Map(),
+      historyLoaded: true,
+      windowChange: 'replace',
+      sessionStart: undefined,
     },
-    historyLoaded: true,
     contextTokens: 139030,
     contextWindow: 200000,
     bgcInProgress: false,
@@ -223,29 +222,32 @@ describe('SessionView initial prompt', () => {
     setDefaultState({
       card: { description: 'Build the project launchpad' },
       session: {
-        accumulator: {
+        transcript: {
           conversation: [{ kind: 'user', content: 'Follow up prompt' }],
           subagents: new Map(),
+          historyLoaded: true,
         },
       },
     });
 
     renderSessionView();
 
-    expect(screen.getByTestId('conversation').textContent).toBe('Build the project launchpad\nFollow up prompt');
+    const rows = (screen.getByTestId('conversation').textContent ?? '').split('\n').filter(Boolean);
+    expect(rows).toEqual(['Build the project launchpad', 'Follow up prompt']);
   });
 
   it('does not render the description twice when history already starts with it', () => {
     setDefaultState({
       card: { description: 'Build the project launchpad' },
       session: {
-        accumulator: {
+        transcript: {
           conversation: [
             { kind: 'system', subtype: 'init' },
             { kind: 'user', content: 'Build the project launchpad' },
             { kind: 'user', content: 'Follow up prompt' },
           ],
           subagents: new Map(),
+          historyLoaded: true,
         },
       },
     });

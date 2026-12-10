@@ -3,18 +3,15 @@ import { ChevronDown } from 'lucide-react';
 import { MessageBlock } from './MessageBlock';
 import { ScrollArea } from '~/components/ui/scroll-area';
 import type { ConversationEntry } from '~/lib/message-accumulator';
-import type { WindowChange } from '~/stores/session-store';
+import type { TranscriptProjection } from '~/lib/transcript-projection';
 
 type Props = {
   cardId: number;
-  canPageNewer?: boolean;
+  projection?: TranscriptProjection;
   onLoadNewerHistory?: () => Promise<void>;
-  canPageOlder?: boolean;
   onLoadOlderHistory?: () => Promise<void>;
   conversation: ConversationEntry[];
-  windowChanged: WindowChange;
   accentColor?: string | null;
-  historyLoaded: boolean;
   showScrollButton: boolean;
   onShowScrollButtonChange: (show: boolean) => void;
   scrollToBottomSeq?: number;
@@ -29,14 +26,11 @@ const SCROLL_BUTTON_GAP_PX = 60;
 
 export function LazyTranscript({
   cardId,
-  canPageNewer = false,
+  projection,
   onLoadNewerHistory,
-  canPageOlder = false,
   onLoadOlderHistory,
   conversation,
-  windowChanged,
   accentColor,
-  historyLoaded,
   showScrollButton,
   onShowScrollButtonChange,
   scrollToBottomSeq,
@@ -60,6 +54,10 @@ export function LazyTranscript({
   const loadingOlderRef = useRef(false);
   const loadingNewerRef = useRef(false);
   const userScrolledRef = useRef(false);
+  const windowChanged = projection?.windowChange ?? 'replace';
+  const historyLoaded = projection?.historyLoaded ?? false;
+  const canPageOlder = projection?.hasOlderHistory ?? false;
+  const canPageNewer = projection?.hasNewerHistory ?? false;
   const [renderedRows, setRenderedRows] = useState(INITIAL_ROWS);
   const renderedRowsRef = useRef(renderedRows);
   renderedRowsRef.current = renderedRows;

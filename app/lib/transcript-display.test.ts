@@ -9,10 +9,11 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 const assistantMessage = (text: string): AgentMessage =>
   ({ role: 'assistant', model: 'test-model', content: [{ type: 'text', text }] }) as unknown as AgentMessage;
 
-function userHistory(id: string, text: string): HistoryMessage {
+function userHistory(id: string, text: string, sequence?: number): HistoryMessage {
   return {
     type: 'user',
     uuid: id,
+    sequence,
     session_id: 'sess-1',
     parent_tool_use_id: null,
     timestamp: 1,
@@ -20,10 +21,11 @@ function userHistory(id: string, text: string): HistoryMessage {
   };
 }
 
-function assistantHistory(id: string, text: string): HistoryMessage {
+function assistantHistory(id: string, text: string, sequence?: number): HistoryMessage {
   return {
     type: 'assistant',
     uuid: id,
+    sequence,
     session_id: 'sess-1',
     parent_tool_use_id: null,
     timestamp: 2,
@@ -66,7 +68,7 @@ function resultRows(accumulator: MessageAccumulator): number {
 describe('renderTranscriptWindow', () => {
   it('drops only the records the live window renders and keeps live order', () => {
     const accumulator = new MessageAccumulator();
-    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
+    const history = [userHistory('a:0', 'one', 0), userHistory('b:0', 'two', 1), userHistory('c:0', 'three', 2)];
 
     renderTranscriptWindow(accumulator, history, liveState(['b', 'c']));
 
@@ -76,7 +78,7 @@ describe('renderTranscriptWindow', () => {
 
   it('keeps every confirmed record when the live window lags the page', () => {
     const accumulator = new MessageAccumulator();
-    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two'), userHistory('c:0', 'three')];
+    const history = [userHistory('a:0', 'one', 0), userHistory('b:0', 'two', 1), userHistory('c:0', 'three', 2)];
 
     renderTranscriptWindow(accumulator, history, liveState(['b']));
 
@@ -104,7 +106,7 @@ describe('renderTranscriptWindow', () => {
 
   it('keeps a newer live window whose baseline reaches back into an older page', () => {
     const accumulator = new MessageAccumulator();
-    const history = [userHistory('old-1:0', 'old one'), userHistory('old-2:0', 'old two')];
+    const history = [userHistory('old-1:0', 'old one', 0), userHistory('old-2:0', 'old two', 1)];
 
     renderTranscriptWindow(accumulator, history, liveState(['old-1', 'new-1']));
 
@@ -114,7 +116,7 @@ describe('renderTranscriptWindow', () => {
 
   it('drops the live window when the page has records after its newest entry', () => {
     const accumulator = new MessageAccumulator();
-    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two')];
+    const history = [userHistory('a:0', 'one', 0), userHistory('b:0', 'two', 1)];
 
     renderTranscriptWindow(accumulator, history, liveState(['a']));
 
@@ -134,7 +136,7 @@ describe('renderTranscriptWindow', () => {
 
   it('does not duplicate the window a second paint appends', () => {
     const accumulator = new MessageAccumulator();
-    const history = [userHistory('a:0', 'one'), userHistory('b:0', 'two')];
+    const history = [userHistory('a:0', 'one', 0), userHistory('b:0', 'two', 1)];
     const live = liveState(['b']);
     const rows = renderTranscriptWindow(accumulator, history, live);
     const first = accumulator.conversation.length;

@@ -4,6 +4,8 @@ import { act, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LazyTranscript } from './LazyTranscript';
 import type { ConversationEntry } from '~/lib/message-accumulator';
+import { TranscriptProjection } from '~/lib/transcript-projection';
+import type { TranscriptHistoryPage } from '../../src/shared/transcript-history';
 
 vi.mock('./MessageBlock', () => ({
   MessageBlock: ({ entry, index }: { entry: ConversationEntry; index: number }) => (
@@ -29,6 +31,32 @@ function setViewportMetrics(
     clientHeight: { configurable: true, value: metrics.clientHeight },
     scrollTop: { configurable: true, writable: true, value: metrics.scrollTop },
   });
+}
+
+function projectionWith(options: {
+  windowChange?: TranscriptProjection['windowChange'];
+  historyLoaded?: boolean;
+  hasOlder?: boolean;
+  hasNewer?: boolean;
+} = {}): TranscriptProjection {
+  const projection = new TranscriptProjection();
+  projection.historyLoaded = options.historyLoaded ?? true;
+  projection.windowChange = options.windowChange ?? 'replace';
+  if (options.hasOlder || options.hasNewer) {
+    const page: TranscriptHistoryPage = {
+      sessionId: 'sess-1',
+      revision: 'rev-1',
+      records: [],
+      before: null,
+      after: null,
+      prefix: '',
+      hasOlder: options.hasOlder ?? false,
+      hasNewer: options.hasNewer ?? false,
+      reset: false,
+    };
+    projection.applyPage(page);
+  }
+  return projection;
 }
 
 describe('LazyTranscript auto-scroll', () => {
@@ -76,9 +104,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -106,9 +133,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -133,9 +159,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -164,9 +189,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -193,9 +217,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -224,9 +247,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -258,9 +280,8 @@ describe('LazyTranscript auto-scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith({ windowChange: 'tail' }),
       showScrollButton: false,
-      windowChanged: 'tail' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
@@ -280,7 +301,7 @@ describe('LazyTranscript auto-scroll', () => {
     rerender(
       <LazyTranscript
         {...props}
-        windowChanged="head"
+        projection={projectionWith({ windowChange: 'head' })}
         conversation={[{ kind: 'user', content: 'Older message' }, ...conversation(3)]}
       />,
     );
@@ -340,16 +361,15 @@ describe('LazyTranscript infinite scroll', () => {
     const props = {
       cardId: 1,
       accentColor: null,
-      historyLoaded: true,
+      projection: projectionWith(),
       showScrollButton: false,
-      windowChanged: 'replace' as const,
       onShowScrollButtonChange: vi.fn(),
     };
 
     const { container, rerender } = render(<LazyTranscript {...props} conversation={conversation(200)} />);
     expect(container.querySelectorAll('[data-message-row]')).toHaveLength(120);
 
-    rerender(<LazyTranscript {...props} windowChanged="replace" conversation={conversation(5)} />);
+    rerender(<LazyTranscript {...props} projection={projectionWith()} conversation={conversation(5)} />);
     expect(container.querySelectorAll('[data-message-row]')).toHaveLength(5);
   });
 
@@ -360,10 +380,8 @@ describe('LazyTranscript infinite scroll', () => {
         cardId={1}
         conversation={conversation(3)}
         accentColor={null}
-        historyLoaded
+        projection={projectionWith({ hasOlder: true })}
         showScrollButton={false}
-        windowChanged="replace"
-        canPageOlder
         onLoadOlderHistory={onLoadOlderHistory}
         onShowScrollButtonChange={vi.fn()}
       />,

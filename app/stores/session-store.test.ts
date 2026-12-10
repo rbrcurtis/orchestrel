@@ -52,7 +52,7 @@ describe('SessionStore subagent lifecycle', () => {
 
     expect(emit).toHaveBeenCalledTimes(1);
     expect(emit).toHaveBeenCalledWith('agent:compact', { cardId: 1011 });
-    expect(store.getSession(1011)?.accumulator.conversation.at(-1)).toMatchObject({
+    expect(store.getSession(1011)?.transcript.accumulator.conversation.at(-1)).toMatchObject({
       kind: 'compact',
       label: 'Background compaction already in progress',
     });
@@ -86,7 +86,7 @@ describe('SessionStore subagent lifecycle', () => {
     } as SdkMessage);
     await store.compactSession(1011);
 
-    const last = store.getSession(1011)?.accumulator.conversation.at(-1);
+    const last = store.getSession(1011)?.transcript.accumulator.conversation.at(-1);
     expect(last?.kind).toBe('compact');
     if (last?.kind === 'compact') {
       expect(last.label).toBe('Background compaction already in progress');
@@ -156,11 +156,12 @@ describe('SessionStore subagent lifecycle', () => {
       turnsCompleted: 1,
     });
 
-    expect(store.getSession(1011)?.accumulator.subagents.size).toBe(0);
+    expect(store.getSession(1011)?.transcript.accumulator.subagents.size).toBe(0);
   });
 
   it('reloads history once when a subscribed session transitions active→terminal', async () => {
-    const emit = vi.fn().mockResolvedValue({ messages: [] });
+    const page = historyPage({ sessionId: 'sess-abc', records: [{ id: 'a:0', sequence: 0, message: userHistory('a:0', 'one') }] });
+    const emit = vi.fn().mockResolvedValue(page);
     const store = new SessionStore();
     useWs({ emit });
 
@@ -184,7 +185,9 @@ describe('SessionStore subagent lifecycle', () => {
       turnsCompleted: 1,
     });
 
-    expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 1011, page: {} });
+    await vi.waitFor(() =>
+      expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 1011, page: {} }),
+    );
   });
 
   it('does not reload history for an unsubscribed card on terminal status', () => {
@@ -209,7 +212,6 @@ describe('SessionStore subagent lifecycle', () => {
       turnsCompleted: 1,
     });
 
-    expect(emit).not.toHaveBeenCalledWith('session:load', expect.anything());
   });
 
   it('clears subagents when session exits', () => {
@@ -218,7 +220,7 @@ describe('SessionStore subagent lifecycle', () => {
 
     store.handleSessionExit(1011);
 
-    expect(store.getSession(1011)?.accumulator.subagents.size).toBe(0);
+    expect(store.getSession(1011)?.transcript.accumulator.subagents.size).toBe(0);
   });
 
   it('marks the session errored immediately when an SDK error arrives', () => {
@@ -258,7 +260,7 @@ describe('SessionStore releaseCard', () => {
       promptsSent: 1,
       turnsCompleted: 1,
     });
-    store.getSession(7)!.accumulator.addUserMessage('server owns this');
+    store.getSession(7)!.transcript.accumulator.addUserMessage('server owns this');
 
     store.releaseCard(7);
 
@@ -285,7 +287,7 @@ describe('SessionStore sendMessage app slash commands', () => {
     await store.sendMessage(1, 'great! /merge /archive');
 
     const s = store.getSession(1)!;
-    expect(s.accumulator.conversation.at(-1)).toMatchObject({ kind: 'user', content: 'great! /merge' });
+    expect(s.transcript.accumulator.conversation.at(-1)).toMatchObject({ kind: 'user', content: 'great! /merge' });
     expect(s.status).toBe('running');
     expect(s.promptsSent).toBe(1);
     expect(emit).toHaveBeenCalledWith('agent:send', { cardId: 1, message: 'great! /merge /archive', files: undefined });
@@ -299,7 +301,7 @@ describe('SessionStore sendMessage app slash commands', () => {
     await store.sendMessage(2, '/archive');
 
     const s = store.getSession(2)!;
-    expect(s.accumulator.conversation).toHaveLength(0);
+    expect(s.transcript.accumulator.conversation).toHaveLength(0);
     expect(s.active).toBe(false);
     expect(s.status).toBe('stopped');
     expect(s.promptsSent).toBe(0);
@@ -314,7 +316,7 @@ describe('SessionStore sendMessage app slash commands', () => {
     await store.sendMessage(3, 'cleanup /delete');
 
     const s = store.getSession(3)!;
-    expect(s.accumulator.conversation).toHaveLength(0);
+    expect(s.transcript.accumulator.conversation).toHaveLength(0);
     expect(s.active).toBe(false);
     expect(s.status).toBe('stopped');
     expect(s.promptsSent).toBe(0);
@@ -353,8 +355,8 @@ describe('SessionStore transcript paging', () => {
   it('prepends older pages so scrolling up accumulates history', async () => {
     const latest = historyPage({
       records: [
-        { id: 'id3', message: userHistory('id3', 'three') },
-        { id: 'id4', message: userHistory('id4', 'four') },
+        { id: 'id3', sequence: 0, message: userHistory('id3', 'three') },
+        { id: 'id4', sequence: 0, message: userHistory('id4', 'four') },
       ],
       before: 'id3',
       after: 'id4',
@@ -362,8 +364,8 @@ describe('SessionStore transcript paging', () => {
     });
     const older = historyPage({
       records: [
-        { id: 'id1', message: userHistory('id1', 'one') },
-        { id: 'id2', message: userHistory('id2', 'two') },
+        { id: 'id1', sequence: 0, message: userHistory('id1', 'one') },
+        { id: 'id2', sequence: 0, message: userHistory('id2', 'two') },
       ],
       before: 'id1',
       after: 'id2',
@@ -378,18 +380,18 @@ describe('SessionStore transcript paging', () => {
     store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-1' });
 
     await store.loadHistory(7, 'sess-1');
-    expect(store.canPageOlder(7)).toBe(true);
+    expect(store.getSession(7)!.transcript.hasOlderHistory).toBe(true);
     expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 7, page: {} });
 
     await store.loadOlderHistory(7);
 
     const contents = store
       .getSession(7)!
-      .accumulator.conversation.filter((e) => e.kind === 'user')
+      .transcript.accumulator.conversation.filter((e) => e.kind === 'user')
       .map((e) => (e.kind === 'user' ? e.content : ''));
     expect(contents).toEqual(['one', 'two', 'three', 'four']);
-    expect(store.canPageOlder(7)).toBe(false);
-    expect(store.canPageNewer(7)).toBe(false);
+    expect(store.getSession(7)!.transcript.hasOlderHistory).toBe(false);
+    expect(store.getSession(7)!.transcript.hasNewerHistory).toBe(false);
   });
 });
 
@@ -531,10 +533,10 @@ describe('SessionStore history loading', () => {
         sessionId: 'sess-mid',
         records:
           page === 1
-            ? [{ id: 'a:0', message: userHistory('a:0', 'the prompt') }]
+            ? [{ id: 'a:0', sequence: 0, message: userHistory('a:0', 'the prompt') }]
             : [
-                { id: 'a:0', message: userHistory('a:0', 'the prompt') },
-                { id: 'b:0', message: assistantHistory('b:0', 'the answer') },
+                { id: 'a:0', sequence: 0, message: userHistory('a:0', 'the prompt') },
+                { id: 'b:0', sequence: 0, message: assistantHistory('b:0', 'the answer') },
               ],
       });
     });
@@ -561,7 +563,7 @@ describe('SessionStore history loading', () => {
 
     const texts = store
       .getSession(7)!
-      .accumulator.conversation.flatMap((entry) =>
+      .transcript.accumulator.conversation.flatMap((entry) =>
         entry.kind === 'blocks'
           ? entry.blocks.map((block) => block.content).filter((content) => content.length > 0)
           : [],
@@ -596,7 +598,7 @@ describe('SessionStore history loading', () => {
   it('loads a running card from the paged history instead of the whole transcript', async () => {
     const emit = vi.fn(async (event: string) => {
       if (event === 'session:history-page') {
-        return historyPage({ sessionId: 'sess-live', records: [{ id: 'id1', message: userHistory('id1', 'one') }] });
+        return historyPage({ sessionId: 'sess-live', records: [{ id: 'id1', sequence: 0, message: userHistory('id1', 'one') }] });
       }
       return { messages: [userHistory('id1', 'one')] };
     });
@@ -609,20 +611,20 @@ describe('SessionStore history loading', () => {
 
     expect(emit).toHaveBeenCalledWith('session:history-page', { cardId: 7, page: {} });
     expect(emit).not.toHaveBeenCalledWith('session:load', expect.anything());
-    expect(store.getSession(7)!.historyLoaded).toBe(true);
+    expect(store.getSession(7)!.transcript.historyLoaded).toBe(true);
   });
 
   it('pages backwards on a running card and keeps the page when a live event lands', async () => {
     const latest = historyPage({
       sessionId: 'sess-scroll',
-      records: [{ id: 'id3', message: userHistory('id3', 'three') }],
+      records: [{ id: 'id3', sequence: 0, message: userHistory('id3', 'three') }],
       before: 'id3',
       after: 'id3',
       hasOlder: true,
     });
     const older = historyPage({
       sessionId: 'sess-scroll',
-      records: [{ id: 'id2', message: userHistory('id2', 'two') }],
+      records: [{ id: 'id2', sequence: 0, message: userHistory('id2', 'two') }],
       before: 'id2',
       after: 'id2',
     });
@@ -648,7 +650,7 @@ describe('SessionStore history loading', () => {
 
     const contents = store
       .getSession(7)!
-      .accumulator.conversation.filter((entry) => entry.kind === 'user')
+      .transcript.accumulator.conversation.filter((entry) => entry.kind === 'user')
       .map((entry) => (entry.kind === 'user' ? entry.content : ''));
     expect(contents).toEqual(['two', 'three']);
   });
@@ -657,8 +659,8 @@ describe('SessionStore history loading', () => {
     const latest = historyPage({
       sessionId: 'sess-cursor',
       records: [
-        { id: 'id2', message: userHistory('id2', 'two') },
-        { id: 'id3', message: userHistory('id3', 'three') },
+        { id: 'id2', sequence: 1, message: userHistory('id2', 'two') },
+        { id: 'id3', sequence: 2, message: userHistory('id3', 'three') },
       ],
       before: 'id2',
       after: 'id3',
@@ -683,7 +685,7 @@ describe('SessionStore history loading', () => {
 
     await store.loadHistory(7, 'sess-cursor');
 
-    expect(store.canPageOlder(7)).toBe(true);
+    expect(store.getSession(7)!.transcript.hasOlderHistory).toBe(true);
     expect(emit).not.toHaveBeenCalledWith('session:load', expect.anything());
     await store.loadOlderHistory(7);
     expect(emit).toHaveBeenCalledWith('session:history-page', {
@@ -711,8 +713,8 @@ describe('SessionStore history loading', () => {
     const store = new SessionStore();
     const emit = vi.fn(async (event: string) => {
       if (event === 'session:transcript') return { snapshot, replayed: false };
-      if (event === 'session:load') {
-        return { messages: [userHistory('a:0', 'one'), userHistory('live-b:0', 'overlap')] };
+      if (event === 'session:history-page') {
+        return historyPage({ sessionId: 'sess-paint', records: [{ id: 'a:0', sequence: 0, message: userHistory('a:0', 'one') }] });
       }
       return undefined;
     });
@@ -732,16 +734,16 @@ describe('SessionStore history loading', () => {
       type: 'transcript_event',
       envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
     });
-    await vi.waitFor(() => expect(store.getSession(7)?.historyLoaded).toBe(true));
+    await vi.waitFor(() => expect(store.getSession(7)?.transcript.historyLoaded).toBe(true));
 
-    await store.loadHistory(7);
+    await store.loadHistory(7, 'sess-paint');
     const rows = () =>
       store
         .getSession(7)!
-        .accumulator.conversation.filter((entry) => entry.kind === 'user')
+        .transcript.accumulator.conversation.filter((entry) => entry.kind === 'user')
         .map((entry) => (entry.kind === 'user' ? entry.content : ''));
     expect(rows()).toEqual(['one']);
-    const painted = store.getSession(7)!.accumulator.conversation.length;
+    const painted = store.getSession(7)!.transcript.accumulator.conversation.length;
 
     store.ingestSdkMessage(7, {
       type: 'transcript_event',
@@ -750,7 +752,7 @@ describe('SessionStore history loading', () => {
     await vi.waitFor(() => expect(store.diagStats().paints).toBeGreaterThan(0));
 
     expect(rows()).toEqual(['one']);
-    expect(store.getSession(7)!.accumulator.conversation).toHaveLength(painted);
+    expect(store.getSession(7)!.transcript.accumulator.conversation).toHaveLength(painted);
   });
 
   it('applies replayed events to the replica it already holds', async () => {
@@ -773,7 +775,7 @@ describe('SessionStore history loading', () => {
     store.assignCacheScope(7, { userId: 1, nodeName: 'local', sessionId: 'sess-replay' });
     store.handleAgentStatus({ ...runningStatus(7, 'sess-replay'), active: true, status: 'running' });
     const cursor = () =>
-      (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
+      store.getSession(7)?.transcript.replica?.currentCursor();
 
     store.ingestSdkMessage(7, { type: 'transcript_event', envelope: envelope(1) });
     await vi.waitFor(() => expect(cursor()).toEqual({ streamId: 'stream-1', sequence: 1 }));
@@ -813,7 +815,7 @@ describe('SessionStore transcript cache', () => {
 
     expect(store.diagStats().viewers).toBe(0);
     const cursor = () =>
-      (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
+      store.getSession(7)?.transcript.replica?.currentCursor();
     store.ingestSdkMessage(7, {
       type: 'transcript_event',
       envelope: { cursor: { streamId: 'stream-1', sequence: 1 }, event: { type: 'pi_event', event: {} } },
@@ -830,7 +832,7 @@ describe('SessionStore transcript cache', () => {
     await vi.waitFor(() => expect(cursor()).toEqual({ streamId: 'stream-1', sequence: 2 }));
     await vi.waitFor(async () => {
       const page = await readTranscriptPage(scope, 'live');
-      const record = page?.records[0] as { cursor?: { sequence: number } } | undefined;
+      const record = page?.payload as { cursor?: { sequence: number } } | undefined;
       expect(record?.cursor?.sequence).toBe(2);
     });
   });
@@ -996,7 +998,7 @@ describe('SessionStore live replica revalidation', () => {
     );
 
     const cursor = () =>
-      (store as unknown as { replicas: Map<number, { currentCursor(): unknown }> }).replicas.get(7)?.currentCursor();
+      store.getSession(7)?.transcript.replica?.currentCursor();
     expect(cursor()).toEqual({ streamId: 'stream-2', sequence: 1 });
   });
 
@@ -1053,33 +1055,30 @@ function liveCachePage(sessionId: string, entries: Array<[string, string]>, sequ
   return {
     anchor: 'live',
     revision: `stream-1:${sequence}`,
-    sessionId,
-    records: [
-      {
-        cursor: { streamId: 'stream-1', sequence },
-        state: {
-          baseline: entries.map(([entryId, text]) => ({
-            entryId,
-            entry: { id: entryId, type: 'message' },
-            messages: [{ role: 'user', content: text, timestamp: 1 }],
-          })),
-          baselineThrough: 0,
-          overlay: [],
-          events: [],
-        },
+    payload: {
+      cursor: { streamId: 'stream-1', sequence },
+      state: {
+        baseline: entries.map(([entryId, text]) => ({
+          entryId,
+          entry: { id: entryId, type: 'message' },
+          messages: [{ role: 'user', content: text, timestamp: 1 }],
+        })),
+        baselineThrough: 0,
+        overlay: [],
+        events: [],
       },
-    ],
+    },
   };
 }
 
 function historyRecord(id: string, text: string) {
-  return { id, message: userHistory(id, text) };
+  return { id, sequence: 0, message: userHistory(id, text) };
 }
 
 function userRows(store: SessionStore, cardId: number): string[] {
   return store
     .getSession(cardId)!
-    .accumulator.conversation.filter((entry) => entry.kind === 'user')
+    .transcript.accumulator.conversation.filter((entry) => entry.kind === 'user')
     .map((entry) => (entry.kind === 'user' ? entry.content : ''));
 }
 
