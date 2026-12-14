@@ -3,7 +3,7 @@ import { observer } from 'mobx-react-lite';
 import { useSlots } from '~/lib/use-slots';
 import type { SlotState, PinTarget } from '~/lib/resolve-pin';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router';
-import { Settings, Minus, Plus, Filter, X } from 'lucide-react';
+import { Settings, Minus, Plus, Filter, X, FerrisWheel } from 'lucide-react';
 import { ProjectPinSelector } from '~/components/ProjectPinSelector';
 import { ScrollArea } from '~/components/ui/scroll-area';
 import { Badge } from '~/components/ui/badge';
@@ -31,6 +31,12 @@ const NAV_ITEMS = [
   { to: '/', label: 'Board' },
   { to: '/archive', label: 'Archive' },
 ] as const;
+
+function displayedCardId(slot: SlotState, idx: number, resolvedCards: Map<number, number>): number | null {
+  return slot.type === 'manual'
+    ? slot.cardId
+    : (resolvedCards.get(idx) ?? (slot.type === 'pinned' ? (slot.cardId ?? null) : null));
+}
 
 const MIN_COLUMN_WIDTH = 350;
 const COLUMN_COUNT_KEY = 'dispatcher-column-count';
@@ -63,13 +69,10 @@ function useIsDesktop() {
 
 function useMaxColumns(panelRef: React.RefObject<HTMLDivElement | null>) {
   const [max, setMax] = useState(() => {
-    // Compute synchronously from DOM if available so the first render
-    // already knows the real max — prevents clamping a restored count.
     if (panelRef.current) {
       const w = panelRef.current.getBoundingClientRect().width;
       return Math.max(1, Math.floor(w / MIN_COLUMN_WIDTH));
     }
-    // SSR / ref not yet attached — use window width as best guess
     if (typeof window !== 'undefined') {
       return Math.max(1, Math.floor(window.innerWidth / MIN_COLUMN_WIDTH));
     }
@@ -111,12 +114,6 @@ const BoardLayout = observer(function BoardLayout() {
   const projectStore = useProjectStore();
 
   useEffect(() => {
-    // Backlog and archive are intentionally excluded: both can grow long, and
-    // bulk-loading them bloats the store and slows every live update. Each is
-    // lazy-paged by its route (board.index.tsx pages backlog 50 at a time;
-    // board.archive.tsx pages archive). A card that moves into backlog/archive
-    // still arrives live because card:updated is emitted to its old column room
-    // too, and onCardUpdated merges it into the store regardless of subscription.
     store.subscribe(['ready', 'running', 'review', 'done']);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -124,14 +121,12 @@ const BoardLayout = observer(function BoardLayout() {
     setSearch('');
   }, [section]);
 
-  // Multi-column state (persisted to localStorage)
   const [columnCount, setColumnCount] = useState(() => readLocalStorage(COLUMN_COUNT_KEY, 1));
   const [newCardColumn, setNewCardColumn] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<'settings' | null>(null);
 
   const maxColumns = useMaxColumns(panelRef);
   const [focusedCardId, setFocusedCardId] = useState<number | null>(null);
-  // Last card whose prompt had focus — the "focused session" for type-to-focus.
   const lastPromptCardRef = useRef<number | null>(null);
   const [promptFocusRequest, setPromptFocusRequest] = useState<{ cardId: number; seq: number } | null>(null);
   const promptFocusSeq = useRef(0);
@@ -151,7 +146,6 @@ const BoardLayout = observer(function BoardLayout() {
     clearFlash: clearFlashSlot,
   } = useSlots(columnCount, allCards, projectFilter, focusedCardId);
 
-  // Clamp columnCount if maxColumns shrinks below it
   useEffect(() => {
     if (columnCount > maxColumns) {
       setColumnCount(maxColumns);
@@ -159,9 +153,20 @@ const BoardLayout = observer(function BoardLayout() {
     }
   }, [maxColumns]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Mobile: track which single card is open for overlay
   const [mobileCardId, setMobileCardId] = useState<number | null>(null);
   const [mobileFlash, setMobileFlash] = useState(false);
+  const [wheelEngaged, setWheelEngaged] = useState(false);
+  const hotseatCardId = columnSlots[0] == null ? null : displayedCardId(columnSlots[0], 0, resolvedCards);
+
+  useEffect(() => {
+    if (!wheelEngaged) return;
+    if (hotseatCardId == null) {
+      setWheelEngaged(false);
+      setMobileCardId(null);
+      return;
+    }
+    setMobileCardId(hotseatCardId);
+  }, [wheelEngaged, hotseatCardId]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -170,7 +175,7 @@ const BoardLayout = observer(function BoardLayout() {
     };
     window.addEventListener('orchestrel:focus-card', handler);
     return () => window.removeEventListener('orchestrel:focus-card', handler);
-  }); // intentionally no deps — selectCard is a local function that closes over current state
+  });
 
   useEffect(() => {
     const onFocus = (e: Event) => {
@@ -187,19 +192,11 @@ const BoardLayout = observer(function BoardLayout() {
     };
   }, []);
 
-  // /sleep sent from a presented card's prompt: release the slot holding the
-  // card, same as Ctrl+A/Ctrl+D. The card parks in ready — the wheel never
-  // presents ready — so a manual slot would otherwise stay stuck on it.
   useEffect(() => {
     const onSlept = (e: Event) => {
       const cardId = (e as CustomEvent<{ cardId: number }>).detail.cardId;
       for (let i = 0; i < columnSlots.length; i++) {
-        const slot = columnSlots[i];
-        const displayed =
-          slot.type === 'manual'
-            ? slot.cardId
-            : (resolvedCards.get(i) ?? (slot.type === 'pinned' ? (slot.cardId ?? null) : null));
-        if (displayed !== cardId) continue;
+        if (displayedCardId(columnSlots[i], i, resolvedCards) !== cardId) continue;
         if (i === 0) releaseHotseat();
         else closeSlot(i);
         break;
@@ -208,18 +205,15 @@ const BoardLayout = observer(function BoardLayout() {
     };
     window.addEventListener('orchestrel:card-slept', onSlept);
     return () => window.removeEventListener('orchestrel:card-slept', onSlept);
-  }); // intentionally no deps — closes over current state
+  });
 
-  // Ferris wheel: when a slot presents a new card that's ready to prompt
-  // (review), focus its prompt so it's stably selected while the wheel turns.
-  // Running cards never grab focus — the user doesn't want to prompt those.
   const prevPresentedRef = useRef<Map<number, number> | null>(null);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally no deps, resolvedCards is a fresh Map each render
   useEffect(() => {
     const prev = prevPresentedRef.current;
     prevPresentedRef.current = resolvedCards;
-    if (prev == null) return; // initial mount — nothing presented yet
-    if (focusedCardId != null) return; // user is typing in a prompt
+    if (prev == null) return;
+    if (focusedCardId != null) return;
     const active = document.activeElement;
     if (
       active instanceof HTMLElement &&
@@ -228,7 +222,7 @@ const BoardLayout = observer(function BoardLayout() {
         active.tagName === 'SELECT' ||
         active.isContentEditable)
     ) {
-      return; // user is typing somewhere else (search, card composer, etc.)
+      return;
     }
     for (const [idx, cardId] of resolvedCards) {
       if (prev.get(idx) !== cardId) {
@@ -241,9 +235,21 @@ const BoardLayout = observer(function BoardLayout() {
     }
   });
 
+  function engageWheel() {
+    if (hotseatCardId == null) return;
+    setWheelEngaged(true);
+    setMobileCardId(hotseatCardId);
+  }
+
+  function closeMobileOverlay() {
+    setWheelEngaged(false);
+    setMobileCardId(null);
+  }
+
   function selectCard(id: number | null, opts?: { focusPrompt?: boolean }) {
     setNewCardColumn(null);
     if (!isDesktop) {
+      setWheelEngaged(false);
       if (id != null && mobileCardId === id) {
         setMobileFlash(true);
         return;
@@ -261,7 +267,7 @@ const BoardLayout = observer(function BoardLayout() {
 
   function startNewCard(column: string) {
     if (!isDesktop) {
-      setMobileCardId(null);
+      closeMobileOverlay();
     }
     setNewCardColumn(column);
   }
@@ -280,25 +286,13 @@ const BoardLayout = observer(function BoardLayout() {
     writeLocalStorage(COLUMN_COUNT_KEY, next);
   }
 
-  // Keyboard shortcuts
   useEffect(() => {
-    // Cards currently presented in a slot (or the mobile overlay) — only these
-    // have a mounted prompt that type-to-focus can land on.
     const displayedCardIds = new Set<number>();
     columnSlots.forEach((slot, idx) => {
-      const id =
-        slot.type === 'manual'
-          ? slot.cardId
-          : (resolvedCards.get(idx) ?? (slot.type === 'pinned' ? (slot.cardId ?? null) : null));
+      const id = displayedCardId(slot, idx, resolvedCards);
       if (id != null) displayedCardIds.add(id);
     });
     if (mobileCardId != null) displayedCardIds.add(mobileCardId);
-
-    const slot0 = columnSlots[0];
-    const hotseatId =
-      slot0?.type === 'manual'
-        ? slot0.cardId
-        : (resolvedCards.get(0) ?? (slot0?.type === 'pinned' ? (slot0.cardId ?? null) : null));
 
     function handleKeyDown(e: KeyboardEvent) {
       if (e.repeat) return;
@@ -310,34 +304,22 @@ const BoardLayout = observer(function BoardLayout() {
           setNewCardColumn('backlog');
           return;
         }
-        // Ctrl+A/Ctrl+D (Control only — Cmd+A must keep select-all on Mac):
-        // move the focused card to archive/done and re-enter the ferris
-        // wheel. Works from inside the prompt textarea, so it runs before
-        // the typing-context early return below.
         if (e.ctrlKey && !e.metaKey && (key === 'a' || key === 'd')) {
           const column = (key === 'a' ? 'archive' : 'done') as Column;
           let id = focusedCardId;
           if (id == null || !displayedCardIds.has(id)) id = lastPromptCardRef.current;
-          if (id == null || !displayedCardIds.has(id)) id = hotseatId;
+          if (id == null || !displayedCardIds.has(id)) id = hotseatCardId;
           if (id == null || !displayedCardIds.has(id)) return;
           const card = cardStore.getCard(id);
           if (!card || card.column === column) return;
           e.preventDefault();
           void cardStore.updateCard({ id, column });
-          // Release the slot holding the card so the resolver rotates to the
-          // next review/running card.
           for (let i = 0; i < columnSlots.length; i++) {
-            const slot = columnSlots[i];
-            const displayed =
-              slot.type === 'manual'
-                ? slot.cardId
-                : (resolvedCards.get(i) ?? (slot.type === 'pinned' ? (slot.cardId ?? null) : null));
-            if (displayed !== id) continue;
+            if (displayedCardId(columnSlots[i], i, resolvedCards) !== id) continue;
             if (i === 0) releaseHotseat();
             else closeSlot(i);
             break;
           }
-          // Drop the focus lock so the resolver rotates the slot onward.
           setFocusedCardId(null);
           return;
         }
@@ -349,7 +331,7 @@ const BoardLayout = observer(function BoardLayout() {
 
       if (isTypeFocusKey(e) && !isTypingContext(e.target)) {
         let id = lastPromptCardRef.current;
-        if (id == null || !displayedCardIds.has(id)) id = hotseatId;
+        if (id == null || !displayedCardIds.has(id)) id = hotseatCardId;
         if (id != null && displayedCardIds.has(id)) {
           e.preventDefault();
           dispatchTypeFocus(id, e.key);
@@ -365,7 +347,7 @@ const BoardLayout = observer(function BoardLayout() {
         if (activeModal) {
           setActiveModal(null);
         } else if (!isDesktop) {
-          setMobileCardId(null);
+          closeMobileOverlay();
         } else if (columnSlots[0]?.type === 'manual' || resolvedCards.has(0)) {
           releaseHotseat();
         }
@@ -383,10 +365,10 @@ const BoardLayout = observer(function BoardLayout() {
     setNewCardColumn,
     mobileCardId,
     focusedCardId,
+    hotseatCardId,
     cardStore,
   ]);
 
-  // For outlet context: selectedCardId is still passed for backwards compat (slot 0)
   const selectedCardId = columnSlots[0]?.type === 'manual' ? columnSlots[0].cardId : null;
   const filterActive = projectFilterActive(projectFilter);
   const filterProjects = section === 'archive' ? projectStore.all : projectStore.active;
@@ -401,7 +383,6 @@ const BoardLayout = observer(function BoardLayout() {
             <img src="/icon-192.png" alt="" className="size-7 rounded-md" />
             Orchestrel
           </h1>
-          {/* Mobile: dropdown nav */}
           <Select value={location.pathname} onValueChange={(v) => navigate(v)}>
             <SelectTrigger size="sm" className="sm:hidden">
               <SelectValue />
@@ -414,7 +395,6 @@ const BoardLayout = observer(function BoardLayout() {
               ))}
             </SelectContent>
           </Select>
-          {/* Desktop: button nav */}
           <nav className="hidden sm:flex items-center gap-1">
             {NAV_ITEMS.map(({ to, label }) => (
               <Button key={to} variant={location.pathname === to ? 'default' : 'ghost'} size="sm" asChild>
@@ -423,7 +403,6 @@ const BoardLayout = observer(function BoardLayout() {
             ))}
           </nav>
           <SearchBar ref={searchRef} value={search} onChange={setSearch} />
-          {/* Project filter */}
           {filterProjects.length > 0 && (
             <Popover>
               <PopoverTrigger asChild>
@@ -458,17 +437,10 @@ const BoardLayout = observer(function BoardLayout() {
               <PopoverContent
                 align="start"
                 className="w-52 p-2"
-                // The board moves focus to a card prompt when the filter changes the
-                // presented cards (ferris-wheel focus). Radix non-modal popovers close
-                // on any focus leaving their tree, so without this the dropdown
-                // dismisses itself mid-interaction. Outside pointer clicks and Esc
-                // still close it — only focus changes are ignored.
                 onFocusOutside={(e) => e.preventDefault()}
               >
                 <div className="flex items-center justify-between px-2 pb-2">
                   <span className="text-xs font-medium text-muted-foreground">Projects</span>
-                  {/* Always rendered so the Clear button appearing never changes the
-                      header height and shifts the project list down. */}
                   <Button
                     variant="ghost"
                     size="sm"
@@ -489,10 +461,6 @@ const BoardLayout = observer(function BoardLayout() {
                         key={p.id}
                         className={`flex items-center gap-2 px-2 py-1.5 rounded-sm hover:bg-accent cursor-pointer ${excluded ? 'text-muted-foreground' : ''}`}
                       >
-                        {/* Excluded rows get a solid destructive fill. The border uses a
-                            translucent rim (inline style) so the fill reads as a filled
-                            square; tailwind-merge would also drop a data-[state=checked]
-                            override against the checkbox's base bg-primary. */}
                         <Checkbox
                           checked={included || excluded}
                           style={
@@ -519,7 +487,6 @@ const BoardLayout = observer(function BoardLayout() {
           )}
         </div>
         <div className="flex items-center gap-3 min-w-0">
-          {/* Column count stepper (desktop only) */}
           <div className="hidden lg:flex items-center gap-1 text-muted-foreground">
             <span className="text-xs mr-1">Columns</span>
             <Button
@@ -548,6 +515,15 @@ const BoardLayout = observer(function BoardLayout() {
           <Button
             variant="ghost"
             size="icon"
+            className="sm:hidden shrink-0 text-muted-foreground"
+            onClick={engageWheel}
+            title="Ferris wheel"
+          >
+            <FerrisWheel className="size-5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
             className="shrink-0 text-muted-foreground"
             onClick={() => setActiveModal('settings')}
             title="Settings"
@@ -558,7 +534,6 @@ const BoardLayout = observer(function BoardLayout() {
       </header>
 
       <div className="flex-1 min-h-0 flex overflow-hidden">
-        {/* Left: rows area */}
         <ScrollArea className="flex-1 min-h-0" style={{ minWidth: 272 }}>
           <Outlet
             context={{
@@ -577,16 +552,14 @@ const BoardLayout = observer(function BoardLayout() {
           />
         </ScrollArea>
 
-        {/* Resize handle (desktop only) */}
         <ResizeHandle onPointerDown={onPointerDown} />
 
-        {/* Mobile: backdrop + single-card overlay */}
         {!isDesktop && (mobileCardId != null || newCardColumn != null) && (
           <>
             <div
               className="fixed inset-0 z-30 bg-black/50"
               onClick={() => {
-                setMobileCardId(null);
+                closeMobileOverlay();
                 setNewCardColumn(null);
               }}
             />
@@ -610,6 +583,7 @@ const BoardLayout = observer(function BoardLayout() {
                   projectFilter={projectFilter}
                   onCreated={(id, _projectId) => {
                     setNewCardColumn(null);
+                    setWheelEngaged(false);
                     setMobileCardId(id);
                   }}
                   onClose={() => setNewCardColumn(null)}
@@ -617,7 +591,7 @@ const BoardLayout = observer(function BoardLayout() {
               ) : mobileCardId != null ? (
                 <CardDetail
                   cardId={mobileCardId}
-                  onClose={() => setMobileCardId(null)}
+                  onClose={closeMobileOverlay}
                   onPromptSent={() => releaseHotseat()}
                 />
               ) : null}
@@ -625,17 +599,11 @@ const BoardLayout = observer(function BoardLayout() {
           </>
         )}
 
-        {/* Desktop: multi-column card panels */}
         <div ref={panelRef} className="hidden lg:flex overflow-hidden" style={{ width: initialWidth }}>
           {columnSlots.map((slot, idx) => {
             const pinProjectId = slot.type === 'pinned' ? slot.projectId : null;
-            const displayedCardId =
-              slot.type === 'manual'
-                ? slot.cardId
-                : slot.type === 'pinned'
-                  ? (resolvedCards.get(idx) ?? slot.cardId ?? null)
-                  : (resolvedCards.get(idx) ?? null);
-            const slotCard = displayedCardId != null ? cardStore.getCard(displayedCardId) : undefined;
+            const cardId = displayedCardId(slot, idx, resolvedCards);
+            const slotCard = cardId != null ? cardStore.getCard(cardId) : undefined;
             const slotProject = slotCard?.projectId ? projectStore.getProject(slotCard.projectId) : null;
             const pinProject = typeof pinProjectId === 'number' ? projectStore.getProject(pinProjectId) : null;
             const borderColor =
@@ -645,7 +613,7 @@ const BoardLayout = observer(function BoardLayout() {
                 key={idx}
                 index={idx}
                 slot={slot}
-                cardId={displayedCardId}
+                cardId={cardId}
                 borderColor={borderColor}
                 flash={flashSlot === idx}
                 onFlashDone={clearFlashSlot}
@@ -659,7 +627,7 @@ const BoardLayout = observer(function BoardLayout() {
                 unpinSlot={unpinSlot}
                 onCardCreated={onCardCreated}
                 promptFocusSeq={
-                  displayedCardId != null && promptFocusRequest?.cardId === displayedCardId
+                  cardId != null && promptFocusRequest?.cardId === cardId
                     ? promptFocusRequest.seq
                     : null
                 }
@@ -718,7 +686,6 @@ const ColumnSlot = observer(function ColumnSlot({
   const [creatingCard, setCreatingCard] = useState(false);
 
   function handleDragOver(e: React.DragEvent) {
-    // Accept drops from column headers and kanban cards
     if (
       e.dataTransfer.types.includes('application/x-card-slot') ||
       e.dataTransfer.types.includes('application/x-kanban-card')
@@ -761,7 +728,6 @@ const ColumnSlot = observer(function ColumnSlot({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
     >
-      {/* Column divider — project-colored like ResizeHandle */}
       {(() => {
         const c = newCardColumn && index === 0 ? draftColor : borderColor;
         return (

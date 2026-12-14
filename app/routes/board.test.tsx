@@ -7,9 +7,9 @@ import { RootStore } from '~/stores/root-store';
 import BoardLayout from './board';
 import type { Card, Project } from '../../src/shared/ws-protocol';
 
-beforeEach(() => {
+function mockViewport(desktop: boolean) {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: query === '(min-width: 1024px)',
+    matches: desktop && query === '(min-width: 1024px)',
     media: query,
     onchange: null,
     addEventListener: vi.fn(),
@@ -18,6 +18,10 @@ beforeEach(() => {
     removeListener: vi.fn(),
     dispatchEvent: vi.fn(),
   }));
+}
+
+beforeEach(() => {
+  mockViewport(true);
   class FakeResizeObserver {
     observe = vi.fn();
     disconnect = vi.fn();
@@ -26,7 +30,6 @@ beforeEach(() => {
   (
     globalThis as unknown as { ResizeObserver: { new (callback?: ResizeObserverCallback): FakeResizeObserver } }
   ).ResizeObserver = FakeResizeObserver;
-  // jsdom has no scroll implementation — SessionView's transcript scroller calls it
   Element.prototype.scrollTo = vi.fn();
 
   localStorage.clear();
@@ -91,10 +94,6 @@ function providerConfig() {
 
 const stores: RootStore[] = [];
 
-// The store opens a real socket.io connection with endless reconnection, so a test's
-// client outlives the test. Left alone, those retries keep logging `[ws] connect error`
-// under later tests and one can land after the file finishes, which closes the worker
-// with a pending console RPC (EnvironmentTeardownError) and a non-zero suite exit.
 afterEach(() => {
   for (const store of stores) store.ws.dispose();
   stores.length = 0;
@@ -104,7 +103,6 @@ function renderBoard(opts?: { openSavedCard?: boolean }) {
   const store = new RootStore();
   stores.push(store);
   store.subscribe = vi.fn();
-  // No real server in tests — stub emit so mounted SessionViews don't open a socket
   (store.ws as unknown as { emit: (e: string, d: unknown) => Promise<unknown> }).emit = vi
     .fn()
     .mockResolvedValue(undefined);
@@ -192,7 +190,6 @@ describe('Board new card shortcuts', () => {
   });
 });
 
-/** Make the stubbed ws echo card:update back like the server does, so optimistic updates stick. */
 function stubCardUpdateEcho(store: RootStore) {
   (store.ws as unknown as { emit: (e: string, d: unknown) => Promise<unknown> }).emit = vi
     .fn()
@@ -221,10 +218,8 @@ describe('ferris wheel prompt focus', () => {
     await waitFor(() => expect(document.activeElement).toBe(textarea));
     expect(screen.getByText('Card 1')).toBeTruthy();
 
-    // Sending blurs the prompt — that releases the focus lock so the wheel can turn
     fireEvent.blur(textarea);
 
-    // The sent card moves review → running; the wheel rotates to the next review card
     act(() => {
       store.cards.hydrate(
         [
@@ -252,8 +247,6 @@ describe('ferris wheel prompt focus', () => {
     const textarea = await screen.findByPlaceholderText('Enter a prompt to start a session...');
     await waitFor(() => expect(document.activeElement).toBe(textarea));
 
-    // Card 1 flips to running while a new review card arrives — the focus
-    // lock keeps card 1 in the slot (stably selected); the wheel does not rotate.
     act(() => {
       store.cards.hydrate(
         [
@@ -294,13 +287,10 @@ describe('ferris wheel prompt focus', () => {
     const textarea = await screen.findByPlaceholderText('Enter a prompt to start a session...');
     await waitFor(() => expect(document.activeElement).toBe(textarea));
 
-    // Send via Enter — SessionView sends and blurs the prompt
     fireEvent.change(textarea, { target: { value: 'go' } });
     fireEvent.keyDown(textarea, { key: 'Enter' });
     await waitFor(() => expect(document.activeElement).not.toBe(textarea));
 
-    // Server echoes the card update; no other card is eligible, wheel keeps
-    // card 1 — now running, so the prompt must stay unfocused.
     act(() => {
       store.cards.hydrate([{ ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'running', promptsSent: 1 }], true);
     });
@@ -389,12 +379,59 @@ describe('ferris wheel prompt focus', () => {
 
     fireEvent.keyDown(textarea, { key: 'Escape' });
 
-    // Releasing the hotseat no longer forces the wheel to advance: the prompt
-    // blurs and the current review card stays presented (still the best eligible).
     await waitFor(() => {
       expect(screen.getByText('Card 1')).toBeTruthy();
       expect(screen.queryByText('Card 2')).toBeNull();
       expect(document.activeElement?.tagName).not.toBe('TEXTAREA');
     });
+  });
+
+  it('mobile: wheel button opens the hotseat card and follows the wheel when it turns', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
+    });
+
+    const overlay = () => document.querySelector('.z-40');
+    const button = await screen.findByTitle('Ferris wheel');
+    expect(overlay()).toBeNull();
+
+    fireEvent.click(button);
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
+
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'done' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+    });
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+
+    act(() => {
+      store.cards.hydrate([{ ...reviewCard(2, '2026-04-25T00:00:00.000Z'), column: 'done' }], true);
+    });
+    await waitFor(() => expect(overlay()).toBeNull());
+  });
+
+  it('mobile: closing the overlay exits the wheel instead of reopening', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
+    });
+
+    fireEvent.click(await screen.findByTitle('Ferris wheel'));
+    const overlay = () => document.querySelector('.z-40');
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(overlay()).toBeNull());
   });
 });
