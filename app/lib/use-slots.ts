@@ -369,7 +369,6 @@ export function useSlots(
 
   // Eviction — runs every render (hook lives inside observer(), MobX drives re-renders)
   // Skip when cards haven't loaded yet to avoid wiping stored slots on first render
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally no deps, runs every render
   useEffect(() => {
     if (!cardsSeenRef.current) return;
     const existingIds = new Set(cards.map((c) => c.id));
@@ -409,7 +408,6 @@ export function useSlots(
     projectFilter,
     lockedSlots.size > 0 ? lockedSlots : undefined,
   );
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally no deps, runs every render to detect flash
   useEffect(() => {
     for (const [i, cardId] of resolvedCards) {
       if (prevResolvedRef.current.get(i) !== cardId) {
@@ -422,7 +420,6 @@ export function useSlots(
 
   // Event-driven recalc: clear sticky when cards transition between review ↔ running.
   // Must run AFTER flash effect so prevResolvedRef has the current render's values.
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally no deps, runs every render
   useEffect(() => {
     const slotsToRecalc = findSlotsToRecalc(
       prevCardColumnsRef.current,

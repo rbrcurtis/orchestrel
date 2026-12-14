@@ -456,7 +456,7 @@ export const CardDetail = observer(function CardDetail({
     }
     // Only auto-close on archive transition, not if card was already archived when opened
     if (card.column === 'archive' && initialColumn.current !== 'archive') dismiss();
-  }, [card, card?.column]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [card, card?.column]);
 
   const [draft, setDraft] = useState<Draft>({
     title: '',
@@ -498,7 +498,7 @@ export const CardDetail = observer(function CardDetail({
     });
     // Auto-collapse when session exists
     setFormOpen(!card.sessionId && card.column !== 'running');
-  }, [card?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [card?.id]);
 
   // Auto-collapse when card moves to running with a brand-new session (no prior sessionId)
   useEffect(() => {
@@ -508,7 +508,7 @@ export const CardDetail = observer(function CardDetail({
     if (prev && prev !== 'running' && card.column === 'running' && !card.sessionId) {
       setFormOpen(false);
     }
-  }, [card?.column, card?.sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [card?.column, card?.sessionId]);
 
   // Re-sync fields on update (but don't reset formOpen) — keyed on updatedAt to avoid resetting collapse state
   // Skip description sync if the textarea is focused to prevent cursor jumps during autosave
@@ -528,7 +528,7 @@ export const CardDetail = observer(function CardDetail({
       thinkingLevel: card.thinkingLevel,
       summarizeThreshold: card.summarizeThreshold ?? 0,
     }));
-  }, [card?.updatedAt]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [card?.updatedAt]);
 
   // Auto-save: 250ms debounce for text fields only
   useEffect(() => {
@@ -540,7 +540,7 @@ export const CardDetail = observer(function CardDetail({
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
-  }, [draft.title, draft.description]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [draft.title, draft.description]);
 
   const isDirty = card
     ? draft.title !== card.title ||
@@ -906,7 +906,6 @@ export const NewCardDetail = observer(function NewCardDetail({
       const proj = projectStore.getProject(initialProjectId);
       onColorChange?.(proj?.color ?? null);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

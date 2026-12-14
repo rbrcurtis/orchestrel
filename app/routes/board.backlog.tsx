@@ -62,7 +62,7 @@ const BacklogBoard = observer(function BacklogBoard() {
       ...c,
       color: c.projectId ? (colorMap[c.projectId] ?? null) : null,
     }));
-  }, [cardStore.cards, colorMap]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cardStore.cards, colorMap]);
 
   // Local override during drag only
   const [dragOverride, setDragOverride] = useState<CardItem[] | null>(null);

@@ -88,7 +88,7 @@ const ArchiveBoard = observer(function ArchiveBoard() {
 
   useEffect(() => {
     loadNextPage();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   // With pagination only a slice of archive is loaded, so a typed query must hit
   // the server to search the whole archive (debounced); results merge into the store.

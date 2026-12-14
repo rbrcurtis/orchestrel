@@ -151,7 +151,7 @@ const ActiveBoard = observer(function ActiveBoard() {
 
   useEffect(() => {
     loadBacklogPage();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   // Backlog and archive are paged, so a typed query must hit the server to
   // reach unloaded cards. Matches merge into the store and are filtered below.

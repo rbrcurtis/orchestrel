@@ -44,7 +44,7 @@ const ChatLayout = observer(function ChatLayout() {
 
   useEffect(() => {
     store.subscribe(['backlog', 'ready', 'running', 'review', 'done', 'archive']);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {

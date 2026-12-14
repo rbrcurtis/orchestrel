@@ -115,7 +115,7 @@ const BoardLayout = observer(function BoardLayout() {
 
   useEffect(() => {
     store.subscribe(['ready', 'running', 'review', 'done']);
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     setSearch('');
@@ -151,7 +151,7 @@ const BoardLayout = observer(function BoardLayout() {
       setColumnCount(maxColumns);
       writeLocalStorage(COLUMN_COUNT_KEY, maxColumns);
     }
-  }, [maxColumns]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [maxColumns]);
 
   const [mobileCardId, setMobileCardId] = useState<number | null>(null);
   const [mobileFlash, setMobileFlash] = useState(false);
@@ -208,7 +208,6 @@ const BoardLayout = observer(function BoardLayout() {
   });
 
   const prevPresentedRef = useRef<Map<number, number> | null>(null);
-  // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally no deps, resolvedCards is a fresh Map each render
   useEffect(() => {
     const prev = prevPresentedRef.current;
     prevPresentedRef.current = resolvedCards;

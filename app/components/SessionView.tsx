@@ -139,7 +139,7 @@ export const SessionView = observer(function SessionView({
       observer?.disconnect();
       if (registered) sessionStore.removeViewer(cardId);
     };
-  }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cardId]);
 
   const refreshedKey = useRef<string | null>(null);
   useEffect(() => {
@@ -155,7 +155,7 @@ export const SessionView = observer(function SessionView({
     if (refreshedKey.current === key) return;
     refreshedKey.current = key;
     sessionStore.refreshCard(cardId, activeSessionId);
-  }, [cardId, activeSessionId, root.currentUser?.id, card?.nodeName]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cardId, activeSessionId, root.currentUser?.id, card?.nodeName]);
 
   useEffect(() => {
     const onVisibilityChange = () => {
@@ -163,13 +163,13 @@ export const SessionView = observer(function SessionView({
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
-  }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cardId]);
 
   useEffect(() => {
     return () => {
       sessionStore.releaseCard(cardId);
     };
-  }, [cardId]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [cardId]);
 
   useEffect(() => {
     setSendError(null);
@@ -212,7 +212,7 @@ export const SessionView = observer(function SessionView({
       setTimeout(() => setCompacted(false), 600);
     }
     prevConvLen.current = len;
-  }, [conversation.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [conversation.length]);
 
   const contextPercent =
     contextTokens !== null && contextWindow !== null ? Math.min(100, (contextTokens / contextWindow) * 100) : null;
@@ -578,7 +578,7 @@ function PromptInput({
     }
     window.addEventListener(TYPE_FOCUS_EVENT, handler);
     return () => window.removeEventListener(TYPE_FOCUS_EVENT, handler);
-  }); // eslint-disable-line react-hooks/exhaustive-deps -- intentionally no deps, closes over current state
+  });
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
