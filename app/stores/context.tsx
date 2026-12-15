@@ -13,6 +13,9 @@ export function useStore(): RootStore {
   return store;
 }
 
+export function useBoardStore() {
+  return useStore().board;
+}
 export function useCardStore() {
   return useStore().cards;
 }

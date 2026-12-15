@@ -1,6 +1,6 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { observer } from 'mobx-react-lite';
-import { useSlots } from '~/lib/use-slots';
+import { displayedSlotCardId } from '~/lib/use-slots';
 import type { SlotState, PinTarget } from '~/lib/resolve-pin';
 import { Outlet, Link, useLocation, useNavigate } from 'react-router';
 import { Settings, Minus, Plus, Filter, X, FerrisWheel } from 'lucide-react';
@@ -15,14 +15,12 @@ import { ResizeHandle, useResizablePanel } from '~/components/ResizeHandle';
 import { CardDetail, NewCardDetail } from '~/components/CardDetail';
 import SettingsModal from '~/components/settings/SettingsModal';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '~/components/ui/select';
-import { useStore, useCardStore, useProjectStore } from '~/stores/context';
+import { useStore, useBoardStore, useCardStore, useProjectStore } from '~/stores/context';
 import { dispatchTypeFocus, isTypeFocusKey, isTypingContext } from '~/lib/type-focus';
 import {
   makeProjectFilter,
   projectFilterActive,
-  readProjectFilter,
   toggleProjectFilter,
-  writeProjectFilter,
   type ProjectFilter,
 } from '~/lib/project-filter';
 import type { Column } from '../../src/shared/ws-protocol';
@@ -32,28 +30,7 @@ const NAV_ITEMS = [
   { to: '/archive', label: 'Archive' },
 ] as const;
 
-function displayedCardId(slot: SlotState, idx: number, resolvedCards: Map<number, number>): number | null {
-  return slot.type === 'manual'
-    ? slot.cardId
-    : (resolvedCards.get(idx) ?? (slot.type === 'pinned' ? (slot.cardId ?? null) : null));
-}
-
 const MIN_COLUMN_WIDTH = 350;
-const COLUMN_COUNT_KEY = 'dispatcher-column-count';
-
-function readLocalStorage<T>(key: string, fallback: T): T {
-  if (typeof window === 'undefined') return fallback;
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeLocalStorage<T>(key: string, value: T) {
-  localStorage.setItem(key, JSON.stringify(value));
-}
 
 function useIsDesktop() {
   const [isDesktop, setIsDesktop] = useState(false);
@@ -97,21 +74,23 @@ const BoardLayout = observer(function BoardLayout() {
   const navigate = useNavigate();
   const [search, setSearch] = useState('');
   const section = location.pathname === '/archive' ? 'archive' : 'board';
-  const [projectFilter, _setProjectFilter] = useState<ProjectFilter>(() => readProjectFilter());
-  const setProjectFilter = useCallback((update: ProjectFilter | ((prev: ProjectFilter) => ProjectFilter)) => {
-    _setProjectFilter((prev) => {
-      const next = typeof update === 'function' ? update(prev) : update;
-      writeProjectFilter(next);
-      return next;
-    });
-  }, []);
   const searchRef = useRef<HTMLInputElement>(null);
   const { panelRef, initialWidth, onPointerDown } = useResizablePanel();
   const isDesktop = useIsDesktop();
 
   const store = useStore();
+  const boardStore = useBoardStore();
   const cardStore = useCardStore();
   const projectStore = useProjectStore();
+
+  const columnSlots = boardStore.slots;
+  const resolvedCards = boardStore.resolvedCards;
+  const flashSlot = boardStore.flashSlot;
+  const columnCount = boardStore.columnCount;
+  const projectFilter = boardStore.projectFilter;
+  const focusedCardId = boardStore.focusedCardId;
+  const hotseatCardId = boardStore.hotseatCardId;
+  const wheelActive = boardStore.wheelActive;
 
   useEffect(() => {
     store.subscribe(['ready', 'running', 'review', 'done']);
@@ -121,55 +100,32 @@ const BoardLayout = observer(function BoardLayout() {
     setSearch('');
   }, [section]);
 
-  const [columnCount, setColumnCount] = useState(() => readLocalStorage(COLUMN_COUNT_KEY, 1));
   const [newCardColumn, setNewCardColumn] = useState<string | null>(null);
   const [activeModal, setActiveModal] = useState<'settings' | null>(null);
-
   const maxColumns = useMaxColumns(panelRef);
-  const [focusedCardId, setFocusedCardId] = useState<number | null>(null);
   const lastPromptCardRef = useRef<number | null>(null);
   const [promptFocusRequest, setPromptFocusRequest] = useState<{ cardId: number; seq: number } | null>(null);
   const promptFocusSeq = useRef(0);
 
-  const allCards = Array.from(cardStore.cards.values());
-  const [wheelPaused, setWheelPaused] = useState(false);
-  const [frozenHotseatCardId, setFrozenHotseatCardId] = useState<number | null>(null);
-  const {
-    slots: columnSlots,
-    resolvedCards,
-    pinSlot,
-    closeSlot,
-    releaseHotseat,
-    unpinSlot,
-    selectCard: hookSelectCard,
-    dropCard,
-    onCardCreated,
-    flashSlot,
-    clearFlash: clearFlashSlot,
-  } = useSlots(columnCount, allCards, projectFilter, focusedCardId, frozenHotseatCardId);
+  useEffect(() => {
+    boardStore.sync();
+  });
 
   useEffect(() => {
-    if (columnCount > maxColumns) {
-      setColumnCount(maxColumns);
-      writeLocalStorage(COLUMN_COUNT_KEY, maxColumns);
-    }
-  }, [maxColumns]);
+    if (columnCount > maxColumns) boardStore.setColumnCount(maxColumns);
+  }, [columnCount, maxColumns, boardStore]);
 
   const [mobileCardId, setMobileCardId] = useState<number | null>(null);
   const [mobileFlash, setMobileFlash] = useState(false);
-  const [wheelEngaged, setWheelEngaged] = useState(false);
-  const wheelOn = isDesktop ? !wheelPaused : wheelEngaged;
-  const hotseatCardId = columnSlots[0] == null ? null : displayedCardId(columnSlots[0], 0, resolvedCards);
 
   useEffect(() => {
-    if (!wheelEngaged) return;
+    if (!wheelActive || mobileCardId == null) return;
     if (hotseatCardId == null) {
-      setWheelEngaged(false);
       setMobileCardId(null);
       return;
     }
     setMobileCardId(hotseatCardId);
-  }, [wheelEngaged, hotseatCardId]);
+  }, [wheelActive, mobileCardId, hotseatCardId]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -184,27 +140,27 @@ const BoardLayout = observer(function BoardLayout() {
     const onFocus = (e: Event) => {
       const cardId = (e as CustomEvent<{ cardId: number }>).detail.cardId;
       lastPromptCardRef.current = cardId;
-      setFocusedCardId(cardId);
+      boardStore.setFocusedCardId(cardId);
     };
-    const onBlur = () => setFocusedCardId(null);
+    const onBlur = () => boardStore.setFocusedCardId(null);
     window.addEventListener('orchestrel:prompt-focus', onFocus);
     window.addEventListener('orchestrel:prompt-blur', onBlur);
     return () => {
       window.removeEventListener('orchestrel:prompt-focus', onFocus);
       window.removeEventListener('orchestrel:prompt-blur', onBlur);
     };
-  }, []);
+  }, [boardStore]);
 
   useEffect(() => {
     const onSlept = (e: Event) => {
       const cardId = (e as CustomEvent<{ cardId: number }>).detail.cardId;
       for (let i = 0; i < columnSlots.length; i++) {
-        if (displayedCardId(columnSlots[i], i, resolvedCards) !== cardId) continue;
-        if (i === 0) releaseHotseat();
-        else closeSlot(i);
+        if (displayedSlotCardId(columnSlots[i], i, resolvedCards) !== cardId) continue;
+        if (i === 0) boardStore.releaseHotseat();
+        else boardStore.closeSlot(i);
         break;
       }
-      setFocusedCardId(null);
+      boardStore.setFocusedCardId(null);
     };
     window.addEventListener('orchestrel:card-slept', onSlept);
     return () => window.removeEventListener('orchestrel:card-slept', onSlept);
@@ -237,41 +193,30 @@ const BoardLayout = observer(function BoardLayout() {
     }
   });
 
-  function engageWheel() {
-    if (hotseatCardId == null) return;
-    setWheelEngaged(true);
-    setMobileCardId(hotseatCardId);
-  }
-
   function closeMobileOverlay() {
-    setWheelEngaged(false);
     setMobileCardId(null);
+    if (!boardStore.wheelActive) boardStore.releaseHotseat();
   }
 
   function toggleWheel() {
-    if (isDesktop) {
-      if (wheelPaused) {
-        setWheelPaused(false);
-        setFrozenHotseatCardId(null);
-      } else {
-        setWheelPaused(true);
-        setFrozenHotseatCardId(hotseatCardId);
-      }
-      return;
+    const wasActive = boardStore.wheelActive;
+    const focusedId = boardStore.hotseatCardId;
+    boardStore.toggleWheel();
+    if (!isDesktop) {
+      if (wasActive && focusedId != null) setMobileCardId(focusedId);
+      else if (!wasActive) setMobileCardId(null);
     }
-    if (wheelEngaged) closeMobileOverlay();
-    else engageWheel();
   }
 
   function selectCard(id: number | null, opts?: { focusPrompt?: boolean }) {
     setNewCardColumn(null);
     if (!isDesktop) {
-      setWheelEngaged(false);
       if (id != null && mobileCardId === id) {
         setMobileFlash(true);
         return;
       }
       setMobileCardId(id);
+      if (id != null) boardStore.selectCard(id);
       return;
     }
     if (id === null) return;
@@ -279,34 +224,28 @@ const BoardLayout = observer(function BoardLayout() {
       promptFocusSeq.current += 1;
       setPromptFocusRequest({ cardId: id, seq: promptFocusSeq.current });
     }
-    hookSelectCard(id);
+    boardStore.selectCard(id);
   }
 
   function startNewCard(column: string) {
-    if (!isDesktop) {
-      closeMobileOverlay();
-    }
+    if (!isDesktop) setMobileCardId(null);
     setNewCardColumn(column);
   }
 
   function addColumn() {
     if (columnCount >= maxColumns) return;
-    const next = columnCount + 1;
-    setColumnCount(next);
-    writeLocalStorage(COLUMN_COUNT_KEY, next);
+    boardStore.setColumnCount(columnCount + 1);
   }
 
   function removeColumn() {
     if (columnCount <= 1) return;
-    const next = columnCount - 1;
-    setColumnCount(next);
-    writeLocalStorage(COLUMN_COUNT_KEY, next);
+    boardStore.setColumnCount(columnCount - 1);
   }
 
   useEffect(() => {
     const displayedCardIds = new Set<number>();
     columnSlots.forEach((slot, idx) => {
-      const id = displayedCardId(slot, idx, resolvedCards);
+      const id = displayedSlotCardId(slot, idx, resolvedCards);
       if (id != null) displayedCardIds.add(id);
     });
     if (mobileCardId != null) displayedCardIds.add(mobileCardId);
@@ -332,12 +271,12 @@ const BoardLayout = observer(function BoardLayout() {
           e.preventDefault();
           void cardStore.updateCard({ id, column });
           for (let i = 0; i < columnSlots.length; i++) {
-            if (displayedCardId(columnSlots[i], i, resolvedCards) !== id) continue;
-            if (i === 0) releaseHotseat();
-            else closeSlot(i);
+            if (displayedSlotCardId(columnSlots[i], i, resolvedCards) !== id) continue;
+            if (i === 0) boardStore.releaseHotseat();
+            else boardStore.closeSlot(i);
             break;
           }
-          setFocusedCardId(null);
+          boardStore.setFocusedCardId(null);
           return;
         }
       }
@@ -366,7 +305,7 @@ const BoardLayout = observer(function BoardLayout() {
         } else if (!isDesktop) {
           closeMobileOverlay();
         } else if (columnSlots[0]?.type === 'manual' || resolvedCards.has(0)) {
-          releaseHotseat();
+          boardStore.releaseHotseat();
         }
       }
     }
@@ -377,13 +316,12 @@ const BoardLayout = observer(function BoardLayout() {
     isDesktop,
     columnSlots,
     resolvedCards,
-    releaseHotseat,
-    closeSlot,
     setNewCardColumn,
     mobileCardId,
     focusedCardId,
     hotseatCardId,
     cardStore,
+    boardStore,
   ]);
 
   const selectedCardId = columnSlots[0]?.type === 'manual' ? columnSlots[0].cardId : null;
@@ -464,7 +402,7 @@ const BoardLayout = observer(function BoardLayout() {
                     tabIndex={filterActive ? undefined : -1}
                     aria-hidden={!filterActive}
                     className={`h-auto py-0.5 px-1.5 text-xs text-muted-foreground ${filterActive ? '' : 'invisible'}`}
-                    onClick={() => setProjectFilter(makeProjectFilter())}
+                    onClick={() => boardStore.updateProjectFilter(makeProjectFilter())}
                   >
                     Clear
                   </Button>
@@ -489,7 +427,7 @@ const BoardLayout = observer(function BoardLayout() {
                                 }
                               : undefined
                           }
-                          onCheckedChange={() => setProjectFilter((prev) => toggleProjectFilter(prev, p.id))}
+                          onCheckedChange={() => boardStore.updateProjectFilter((prev) => toggleProjectFilter(prev, p.id))}
                         />
                         {p.color && (
                           <span className="size-2.5 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
@@ -506,12 +444,12 @@ const BoardLayout = observer(function BoardLayout() {
             variant="ghost"
             size="icon"
             className={`shrink-0 ${
-              wheelOn
+              wheelActive
                 ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
                 : 'text-muted-foreground'
             }`}
             onClick={toggleWheel}
-            aria-pressed={wheelOn}
+            aria-pressed={wheelActive}
             title="Ferris wheel"
           >
             <FerrisWheel className="size-5" />
@@ -567,8 +505,9 @@ const BoardLayout = observer(function BoardLayout() {
                 selectCard(id, { focusPrompt: true });
               },
               startNewCard,
-              dropCard,
-              onCardCreated,
+              dropCard: (slotIndex: number, cardId: number, cardProjectId: number | null) =>
+                boardStore.dropCard(slotIndex, cardId, cardProjectId),
+              onCardCreated: (cardId: number, projectId: number | null) => boardStore.onCardCreated(cardId, projectId),
               slots: columnSlots,
             }}
           />
@@ -605,7 +544,7 @@ const BoardLayout = observer(function BoardLayout() {
                   projectFilter={projectFilter}
                   onCreated={(id, _projectId) => {
                     setNewCardColumn(null);
-                    setWheelEngaged(false);
+                    boardStore.selectCard(id);
                     setMobileCardId(id);
                   }}
                   onClose={() => setNewCardColumn(null)}
@@ -614,7 +553,7 @@ const BoardLayout = observer(function BoardLayout() {
                 <CardDetail
                   cardId={mobileCardId}
                   onClose={closeMobileOverlay}
-                  onPromptSent={() => releaseHotseat()}
+                  onPromptSent={() => boardStore.releaseHotseat()}
                 />
               ) : null}
             </div>
@@ -624,7 +563,7 @@ const BoardLayout = observer(function BoardLayout() {
         <div ref={panelRef} className="hidden lg:flex overflow-hidden" style={{ width: initialWidth }}>
           {columnSlots.map((slot, idx) => {
             const pinProjectId = slot.type === 'pinned' ? slot.projectId : null;
-            const cardId = displayedCardId(slot, idx, resolvedCards);
+            const cardId = displayedSlotCardId(slot, idx, resolvedCards);
             const slotCard = cardId != null ? cardStore.getCard(cardId) : undefined;
             const slotProject = slotCard?.projectId ? projectStore.getProject(slotCard.projectId) : null;
             const pinProject = typeof pinProjectId === 'number' ? projectStore.getProject(pinProjectId) : null;
@@ -638,16 +577,18 @@ const BoardLayout = observer(function BoardLayout() {
                 cardId={cardId}
                 borderColor={borderColor}
                 flash={flashSlot === idx}
-                onFlashDone={clearFlashSlot}
+                onFlashDone={() => boardStore.clearFlash()}
                 newCardColumn={newCardColumn}
                 projectFilter={projectFilter}
-                dropCard={dropCard}
+                dropCard={(slotIndex, cardId, cardProjectId) =>
+                  boardStore.dropCard(slotIndex, cardId, cardProjectId)
+                }
                 pinProjectId={pinProjectId}
-                onPin={(projectId) => pinSlot(idx, projectId)}
+                onPin={(projectId) => boardStore.pinSlot(idx, projectId)}
                 setNewCardColumn={setNewCardColumn}
-                closeSlot={closeSlot}
-                unpinSlot={unpinSlot}
-                onCardCreated={onCardCreated}
+                closeSlot={(index) => boardStore.closeSlot(index)}
+                unpinSlot={(index) => boardStore.unpinSlot(index)}
+                onCardCreated={(cardId, projectId) => boardStore.onCardCreated(cardId, projectId)}
                 promptFocusSeq={
                   cardId != null && promptFocusRequest?.cardId === cardId
                     ? promptFocusRequest.seq

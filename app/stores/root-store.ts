@@ -1,5 +1,6 @@
 import { makeAutoObservable, runInAction } from 'mobx';
 import { getWsClient, type WsClient } from '../lib/ws-client';
+import { BoardStore } from './board-store';
 import { CardStore } from './card-store';
 import { ConfigStore } from './config-store';
 import { ProjectStore } from './project-store';
@@ -23,6 +24,7 @@ function cardHasVisibleProject(store: RootStore, projectId: number | null): bool
 
 export class RootStore {
   currentUser: User | null = null;
+  readonly board: BoardStore;
   readonly cards: CardStore;
   readonly config: ConfigStore;
   readonly projects: ProjectStore;
@@ -34,6 +36,7 @@ export class RootStore {
   private pendingCardEvents: Array<{ type: 'updated'; card: Card } | { type: 'deleted'; id: number }> = [];
 
   constructor() {
+    this.board = new BoardStore(this);
     this.cards = new CardStore();
     this.config = new ConfigStore();
     this.projects = new ProjectStore();
@@ -43,6 +46,7 @@ export class RootStore {
 
     makeAutoObservable<this, 'boardSyncVersion' | 'syncingBoard' | 'pendingCardEvents'>(this, {
       ws: false,
+      board: false,
       cards: false,
       config: false,
       projects: false,
