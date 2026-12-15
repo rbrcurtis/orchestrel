@@ -93,8 +93,6 @@ export const SessionView = observer(function SessionView({
   const contextTokens = session?.contextTokens ?? null;
   const contextWindow = session?.contextWindow ?? null;
   const subagents = transcript?.subagents ?? new Map();
-  const bgcInProgress = session?.bgcInProgress ?? false;
-  const compactInProgress = session?.compactInProgress ?? false;
 
   const isStopping = sessionStore.stoppingCards.has(cardId);
 
@@ -439,9 +437,9 @@ export const SessionView = observer(function SessionView({
         onStop={handleStop}
         onCompact={
           !!sessionId || sessionActive
-            ? bgcInProgress || compactInProgress
-              ? undefined
-              : () => sessionStore.compactSession(cardId)
+            ? () => {
+                void handleSend('/compact');
+              }
             : undefined
         }
         onPromptSent={onPromptSent}

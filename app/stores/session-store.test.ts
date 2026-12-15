@@ -37,85 +37,6 @@ function startBlockingSubagent(store: SessionStore, cardId: number): void {
 }
 
 describe('SessionStore subagent lifecycle', () => {
-  it('does not emit second compact request while background compaction is in progress', async () => {
-    const emit = vi.fn().mockResolvedValue(undefined);
-    const store = new SessionStore();
-    useWs({ emit });
-
-    await store.compactSession(1011);
-    store.ingestSdkMessage(1011, {
-      type: 'system',
-      subtype: 'bgc_started',
-      timestamp: Date.now(),
-    } as SdkMessage);
-    await store.compactSession(1011);
-
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect(emit).toHaveBeenCalledWith('agent:compact', { cardId: 1011 });
-    expect(store.getSession(1011)?.transcript.accumulator.conversation.at(-1)).toMatchObject({
-      kind: 'compact',
-      label: 'Background compaction already in progress',
-    });
-  });
-
-  it('clears the in-progress flag when background compaction fails', () => {
-    const store = new SessionStore();
-
-    store.ingestSdkMessage(1011, { type: 'system', subtype: 'bgc_started', timestamp: Date.now() } as SdkMessage);
-    expect(store.getSession(1011)?.bgcInProgress).toBe(true);
-
-    store.ingestSdkMessage(1011, {
-      type: 'system',
-      subtype: 'bgc_failed',
-      message: 'generation hit the token cap',
-      timestamp: Date.now(),
-    } as SdkMessage);
-
-    expect(store.getSession(1011)?.bgcInProgress).toBe(false);
-  });
-
-  it('shows blocked compact notice with timestamp when background compaction is already in progress', async () => {
-    const emit = vi.fn().mockResolvedValue(undefined);
-    const store = new SessionStore();
-    useWs({ emit });
-
-    store.ingestSdkMessage(1011, {
-      type: 'system',
-      subtype: 'bgc_started',
-      timestamp: Date.now(),
-    } as SdkMessage);
-    await store.compactSession(1011);
-
-    const last = store.getSession(1011)?.transcript.accumulator.conversation.at(-1);
-    expect(last?.kind).toBe('compact');
-    if (last?.kind === 'compact') {
-      expect(last.label).toBe('Background compaction already in progress');
-      expect(typeof last.timestamp).toBe('number');
-    }
-  });
-
-  it('allows compact again after background compaction is applied', async () => {
-    const emit = vi.fn().mockResolvedValue(undefined);
-    const store = new SessionStore();
-    useWs({ emit });
-
-    store.ingestSdkMessage(1011, {
-      type: 'system',
-      subtype: 'bgc_started',
-      timestamp: Date.now(),
-    } as SdkMessage);
-    store.ingestSdkMessage(1011, {
-      type: 'system',
-      subtype: 'compact_boundary',
-      source: 'orchestrel-bgc',
-      timestamp: Date.now(),
-    } as SdkMessage);
-    await store.compactSession(1011);
-
-    expect(emit).toHaveBeenCalledTimes(1);
-    expect(emit).toHaveBeenCalledWith('agent:compact', { cardId: 1011 });
-  });
-
   it('applies a context size update and the unknown state that follows a compaction', () => {
     const store = new SessionStore();
 
@@ -244,7 +165,6 @@ describe('SessionStore subagent lifecycle', () => {
     expect(store.getSession(1011)).toMatchObject({
       active: false,
       status: 'errored',
-      bgcInProgress: false,
     });
   });
 });

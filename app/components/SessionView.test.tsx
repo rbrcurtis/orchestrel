@@ -17,7 +17,6 @@ const sessionStore = {
   refreshCard: vi.fn(),
   sendMessage: vi.fn(),
   stopSession: vi.fn(),
-  compactSession: vi.fn(),
   getUserEchoSeq: vi.fn(() => 0),
   isDataPending: vi.fn(() => false),
   stoppingCards: new Set<number>(),
@@ -51,8 +50,15 @@ vi.mock('~/stores/context', () => ({
 }));
 
 vi.mock('./ContextGauge', () => ({
-  ContextGauge: ({ percent }: { percent: number | null }) => (
-    <div data-testid="context-percent">{percent === null ? '' : percent}</div>
+  ContextGauge: ({ percent, onCompact }: { percent: number | null; onCompact?: () => void }) => (
+    <>
+      <div data-testid="context-percent">{percent === null ? '' : percent}</div>
+      {onCompact && (
+        <button type="button" onClick={onCompact}>
+          Compact
+        </button>
+      )}
+    </>
   ),
 }));
 
@@ -149,7 +155,6 @@ function setDefaultState(overrides?: { card?: Partial<Card>; session?: Record<st
     },
     contextTokens: 139030,
     contextWindow: 200000,
-    bgcInProgress: false,
     ...overrides?.session,
   });
 }
@@ -311,6 +316,19 @@ describe('SessionView prompt submission', () => {
       expect(sessionStore.sendMessage).toHaveBeenCalledWith(1011, 'Run the ferris wheel', undefined);
     });
     expect(onPromptSent).not.toHaveBeenCalled();
+  });
+
+  it('sends /compact through the same path as the typed command', async () => {
+    setDefaultState({});
+    sessionStore.sendMessage.mockResolvedValue(undefined);
+
+    renderSessionView();
+
+    fireEvent.click(screen.getByText('Compact'));
+
+    await waitFor(() => {
+      expect(sessionStore.sendMessage).toHaveBeenCalledWith(1011, '/compact', undefined);
+    });
   });
 
   it('dispatches orchestrel:card-slept when /sleep is sent', async () => {

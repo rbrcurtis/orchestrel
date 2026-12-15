@@ -36,8 +36,6 @@ export interface SessionState {
   transcript: TranscriptProjection;
   contextTokens: number | null;
   contextWindow: number | null;
-  bgcInProgress: boolean;
-  compactInProgress: boolean;
 }
 
 interface CardLoadRequest {
@@ -64,8 +62,6 @@ function defaultSession(): SessionState {
     transcript: new TranscriptProjection(),
     contextTokens: null,
     contextWindow: null,
-    bgcInProgress: false,
-    compactInProgress: false,
   };
 }
 
@@ -530,23 +526,14 @@ export class SessionStore {
   }
 
   private applyControlMessage(cardId: number, session: SessionState, sdkMsg: SdkMessage): void {
-    if (sdkMsg.type === 'system') {
-      if (sdkMsg.subtype === 'bgc_started') session.bgcInProgress = true;
-      if (sdkMsg.subtype === 'bgc_failed' || sdkMsg.subtype === 'compact_boundary') session.bgcInProgress = false;
-      if (sdkMsg.subtype === 'compact_started') session.compactInProgress = true;
-      if (sdkMsg.subtype === 'compact_done') {
-        session.compactInProgress = false;
-        session.active = false;
-        if (session.status === 'running' || session.status === 'starting') session.status = 'completed';
-      }
+    if (sdkMsg.type === 'system' && sdkMsg.subtype === 'compact_done') {
+      session.active = false;
+      if (session.status === 'running' || session.status === 'starting') session.status = 'completed';
     }
     if (sdkMsg.type === 'error') {
       session.active = false;
       session.status = 'errored';
-      session.bgcInProgress = false;
-      session.compactInProgress = false;
     }
-    if (sdkMsg.type === 'result') session.bgcInProgress = false;
     if (!TRANSCRIPT_OWNED_MESSAGES.has(sdkMsg.type)) {
       const appended = session.transcript.accumulator.handleMessage(sdkMsg);
       if (appended.length > 0) {
@@ -584,8 +571,6 @@ export class SessionStore {
       session.turnsCompleted = data.turnsCompleted;
 
       if (data.status === 'completed' || data.status === 'stopped' || data.status === 'errored') {
-        session.bgcInProgress = false;
-        session.compactInProgress = false;
         session.transcript.accumulator.clearSubagents();
         const stopInterval = this.stopIntervals.get(data.cardId);
         if (stopInterval !== undefined) {
@@ -612,8 +597,6 @@ export class SessionStore {
     runInAction(() => {
       const session = this.getOrCreate(cardId);
       session.active = false;
-      session.bgcInProgress = false;
-      session.compactInProgress = false;
       if (session.status === 'running' || session.status === 'starting') session.status = 'completed';
       session.transcript.accumulator.clearSubagents();
       const stopInterval = this.stopIntervals.get(cardId);
@@ -648,20 +631,6 @@ export class SessionStore {
       console.warn(`[session] agent:send error for card ${cardId}: ${detail}, verifying status…`);
       this.requestStatus(cardId).catch(() => {});
     }
-  }
-
-  async compactSession(cardId: number): Promise<void> {
-    const session = this.getOrCreate(cardId);
-    if (session.bgcInProgress) {
-      this.projection(cardId)?.appendAppLine({
-        kind: 'compact',
-        label: 'Background compaction already in progress',
-        timestamp: Date.now(),
-      });
-      if (this.hasViewer(cardId)) this.repaintLiveWindow(cardId);
-      return;
-    }
-    await getWsClient().emit('agent:compact', { cardId });
   }
 
   stopSession(cardId: number): void {
