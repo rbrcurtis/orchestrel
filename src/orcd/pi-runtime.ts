@@ -36,6 +36,7 @@ import type { OrcdAuthor } from '../shared/orcd-protocol';
 import { createOrchestrelSubagentPolicyExtension } from '../pi-extensions/orchestrel-subagent-policy';
 import { createProviderHeadersExtension, type ProviderHeaders } from '../pi-extensions/provider-headers';
 import { expandInlineCommands } from './inline-commands';
+import { pruneSessionHistory } from './pruneSessionHistory';
 
 // Placeholder for providers without credentials (e.g. local oMLX endpoints).
 // Pi's model registry requires an apiKey when models are defined, but the
@@ -606,15 +607,13 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
       const entries = sm.getBranch();
       const boundaryStart = compactionBoundary(entries).index;
       const firstKeptIdx = entries.findIndex((e) => e.id === result.firstKeptEntryId);
-      // A compaction that landed while we were summarizing moved the boundary past
-      // our cut. Splicing it would re-include entries that are already summarized
-      // and grow the live context (one stale splice took a session from ~178k to
-      // 230k tokens, past its 240k window). Refuse; the caller re-prepares.
       if (firstKeptIdx <= boundaryStart) return false;
       sm.appendCompaction(result.summary, result.firstKeptEntryId, result.tokensBefore, result.details, true);
-      // Pi 0.87 made SessionManager canonical for provider context: assigning
-      // agent.state.messages no longer replaces future request history, so rebuild
-      // through the manager instead.
+      try {
+        pruneSessionHistory(session.sessionManager);
+      } catch (err) {
+        console.warn(`[orcd] session prune failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
       session.refreshContext();
       return true;
     },
