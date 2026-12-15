@@ -514,8 +514,13 @@ const BoardLayout = observer(function BoardLayout() {
           <Button
             variant="ghost"
             size="icon"
-            className="sm:hidden shrink-0 text-muted-foreground"
-            onClick={engageWheel}
+            className={`shrink-0 ${
+              wheelEngaged
+                ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                : 'text-muted-foreground'
+            }`}
+            onClick={wheelEngaged ? closeMobileOverlay : engageWheel}
+            aria-pressed={wheelEngaged}
             title="Ferris wheel"
           >
             <FerrisWheel className="size-5" />

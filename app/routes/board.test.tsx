@@ -386,6 +386,28 @@ describe('ferris wheel prompt focus', () => {
     });
   });
 
+  it('desktop: wheel button highlights while the wheel is on and toggles off', async () => {
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
+    });
+
+    const button = await screen.findByTitle('Ferris wheel');
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.className).not.toContain('text-primary');
+
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.className).toContain('text-primary');
+    expect(button.className).toContain('bg-primary/10');
+    expect(button.className).toContain('border-primary/35');
+
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('false');
+    expect(button.className).not.toContain('text-primary');
+  });
+
   it('mobile: wheel button opens the hotseat card and follows the wheel when it turns', async () => {
     mockViewport(false);
     const { store } = renderBoard();
