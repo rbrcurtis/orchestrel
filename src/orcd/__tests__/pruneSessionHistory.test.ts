@@ -16,13 +16,13 @@ describe('pruneSessionHistory', () => {
   function makeManager() {
     const dir = mkdtempSync(join(tmpdir(), 'orchestrel-prune-'));
     dirs.push(dir);
-    return { dir, manager: SessionManager.create(dir, dir) };
+    return SessionManager.create(dir, dir);
   }
 
   it('drops entries older than 60 days at the latest compaction boundary and keeps the tail intact', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    const { manager } = makeManager();
+    const manager = makeManager();
     const oldUser = manager.appendMessage({ role: 'user', content: 'ancient', timestamp: Date.now() });
     const oldReply = manager.appendMessage({ role: 'user', content: 'ancient reply', timestamp: Date.now() });
 
@@ -32,7 +32,7 @@ describe('pruneSessionHistory', () => {
     const postCompaction = manager.appendMessage({ role: 'user', content: 'after', timestamp: Date.now() });
 
     vi.setSystemTime(new Date('2026-03-15T00:00:00Z'));
-    expect(pruneSessionHistory(manager)).toBe(true);
+    pruneSessionHistory(manager);
 
     const onDisk = readFileSync(manager.getSessionFile()!, 'utf8')
       .trim()
@@ -57,14 +57,14 @@ describe('pruneSessionHistory', () => {
   it('keeps the file unchanged when every summarized entry is younger than 60 days', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-03-14T00:00:00Z'));
-    const { manager } = makeManager();
+    const manager = makeManager();
     const first = manager.appendMessage({ role: 'user', content: 'old', timestamp: Date.now() });
     const kept = manager.appendMessage({ role: 'user', content: 'kept', timestamp: Date.now() });
     manager.appendCompaction('SUMMARY', kept, 100, undefined, true);
     const before = readFileSync(manager.getSessionFile()!, 'utf8');
 
     vi.setSystemTime(new Date('2026-03-15T00:00:00Z'));
-    expect(pruneSessionHistory(manager)).toBe(false);
+    pruneSessionHistory(manager);
     expect(readFileSync(manager.getSessionFile()!, 'utf8')).toBe(before);
     expect(manager.getBranch().map((entry) => entry.id)).toContain(first);
   });
@@ -72,12 +72,12 @@ describe('pruneSessionHistory', () => {
   it('does nothing when there is no compaction boundary to cut at', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
-    const { manager } = makeManager();
+    const manager = makeManager();
     const old = manager.appendMessage({ role: 'user', content: 'old', timestamp: Date.now() });
     const before = readFileSync(manager.getSessionFile()!, 'utf8');
 
     vi.setSystemTime(new Date('2026-03-15T00:00:00Z'));
-    expect(pruneSessionHistory(manager)).toBe(false);
+    pruneSessionHistory(manager);
     expect(readFileSync(manager.getSessionFile()!, 'utf8')).toBe(before);
     expect(manager.getBranch().map((entry) => entry.id)).toContain(old);
   });

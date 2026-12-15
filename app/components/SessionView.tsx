@@ -435,13 +435,7 @@ export const SessionView = observer(function SessionView({
         isPending={isStarting || nodeOffline}
         onSend={handleSend}
         onStop={handleStop}
-        onCompact={
-          !!sessionId || sessionActive
-            ? () => {
-                void handleSend('/compact');
-              }
-            : undefined
-        }
+        onCompact={!!sessionId || sessionActive ? () => void handleSend('/compact') : undefined}
         onPromptSent={onPromptSent}
         busy={sendButtonBusy}
         contextPercent={contextPercent}
