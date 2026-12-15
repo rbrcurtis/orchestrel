@@ -94,31 +94,38 @@ describe('providerFromForm', () => {
 
 describe('validateForm', () => {
   it('accepts a complete provider', () => {
-    expect(validateForm(form(), [])).toEqual([]);
+    expect(validateForm(form(), [], {})).toEqual([]);
   });
 
   it('rejects a duplicate id, a missing model id and an empty model list', () => {
-    expect(validateForm(form(), ['anthropic']).join('\n')).toMatch(/already exists/);
-    expect(validateForm(form({ models: [] }), []).join('\n')).toMatch(/at least one model/);
+    expect(validateForm(form(), ['anthropic'], {}).join('\n')).toMatch(/already exists/);
+    expect(validateForm(form({ models: [] }), [], {}).join('\n')).toMatch(/at least one model/);
     expect(
-      validateForm(form({ models: [{ alias: 'sonnet', label: 'S', modelID: '', contextWindow: 1000 }] }), []).join('\n'),
+      validateForm(form({ models: [{ alias: 'sonnet', label: 'S', modelID: '', contextWindow: 1000 }] }), [], {}).join('\n'),
     ).toMatch(/needs both an alias and a model ID/);
   });
 
   it('requires a base url unless the provider is oauth-backed, and always a secret', () => {
-    expect(validateForm(form({ baseUrl: '' }), []).join('\n')).toMatch(/Add a base URL/);
-    expect(validateForm(form({ baseUrl: '', auth: 'oauth' }), []).join('\n')).not.toMatch(/Add a base URL/);
-    expect(validateForm(form({ secret: '' }), []).join('\n')).toMatch(/Paste the key/);
-    expect(validateForm(form({ auth: 'oauth', secret: '' }), []).join('\n')).toMatch(/Name the Pi extension/);
+    expect(validateForm(form({ baseUrl: '' }), [], {}).join('\n')).toMatch(/Add a base URL/);
+    expect(validateForm(form({ baseUrl: '', auth: 'oauth' }), [], {}).join('\n')).not.toMatch(/Add a base URL/);
+    expect(validateForm(form({ secret: '' }), [], {}).join('\n')).toMatch(/Paste the key/);
+    expect(validateForm(form({ auth: 'oauth', secret: '' }), [], {}).join('\n')).toMatch(/Name the Pi extension/);
   });
 
   it('catches tier and agent references that name no model', () => {
-    expect(validateForm(form({ aliases: { subagent: 'ghost', lightweight: '' } }), []).join('\n')).toMatch(
+    expect(validateForm(form({ aliases: { subagent: 'ghost', lightweight: '' } }), [], {}).join('\n')).toMatch(
       /subagent tier points at "ghost"/,
     );
-    expect(validateForm(form({ agents: { Explore: 'ghost' } }), []).join('\n')).toMatch(
+    expect(validateForm(form({ agents: { Explore: 'ghost' } }), [], {}).join('\n')).toMatch(
       /agent Explore points at "ghost"/,
     );
+  });
+
+  it('accepts cross-provider provider/model refs that resolve on another provider', () => {
+    const cross = form({ aliases: { subagent: 'ray/qwen3.8-27b', lightweight: '' }, agents: { Explore: 'ray/coder' } });
+    expect(validateForm(cross, [], { ray: ['coder', 'qwen3.8-27b'] })).toEqual([]);
+    expect(validateForm(cross, [], { ray: ['spark'] }).join('\n')).toMatch(/provider "ray" does not define/);
+    expect(validateForm(cross, [], {}).join('\n')).toMatch(/provider "ray", which is not configured/);
   });
 });
 

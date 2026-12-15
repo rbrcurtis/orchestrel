@@ -15,34 +15,44 @@ describe('buildSubagentPolicy', () => {
   it('maps aliases and granular overrides to fully qualified models', () => {
     expect(
       buildSubagentPolicy('chatgpt', 'gpt-5.5', {
-        models: {
-          main: model('gpt-5.5'),
-          mini: model('gpt-5.4-mini'),
-          nano: model('gpt-5.4-nano'),
+        chatgpt: {
+          models: {
+            main: model('gpt-5.5'),
+            mini: model('gpt-5.4-mini'),
+            nano: model('gpt-5.4-nano'),
+          },
+          aliases: { subagent: 'mini', lightweight: 'nano' },
+          agents: { Plan: 'main' },
         },
-        aliases: { subagent: 'mini', lightweight: 'nano' },
-        agents: { Plan: 'main' },
       }),
     ).toMatchObject({
       parentProvider: 'chatgpt',
       parentModel: 'chatgpt/gpt-5.5',
-      parentModels: ['main', 'gpt-5.5', 'mini', 'gpt-5.4-mini', 'nano', 'gpt-5.4-nano'],
+      models: {
+        chatgpt: {
+          main: 'gpt-5.5',
+          'gpt-5.5': 'gpt-5.5',
+          mini: 'gpt-5.4-mini',
+          nano: 'gpt-5.4-nano',
+        },
+      },
       agents: {
         'general-purpose': { model: 'chatgpt/gpt-5.4-mini', source: 'subagent tier' },
         Explore: { model: 'chatgpt/gpt-5.4-nano', source: 'lightweight tier' },
         Plan: { model: 'chatgpt/gpt-5.5', source: 'agent override' },
       },
-      allowCrossProvider: false,
     });
   });
 
   it('uses positional fallback and parent model for Plan', () => {
     expect(
       buildSubagentPolicy('kimi', 'main-id', {
-        models: {
-          main: model('main-id'),
-          worker: model('worker-id'),
-          small: model('small-id'),
+        kimi: {
+          models: {
+            main: model('main-id'),
+            worker: model('worker-id'),
+            small: model('small-id'),
+          },
         },
       }).agents,
     ).toEqual({
@@ -55,12 +65,14 @@ describe('buildSubagentPolicy', () => {
   it('uses positional fallback for a tier with no configured alias', () => {
     expect(
       buildSubagentPolicy('kimi', 'main-id', {
-        models: {
-          main: model('main-id'),
-          worker: model('worker-id'),
-          small: model('small-id'),
+        kimi: {
+          models: {
+            main: model('main-id'),
+            worker: model('worker-id'),
+            small: model('small-id'),
+          },
+          aliases: { subagent: 'main' },
         },
-        aliases: { subagent: 'main' },
       }).agents,
     ).toMatchObject({
       'general-purpose': { model: 'kimi/main-id', source: 'subagent tier' },
@@ -68,41 +80,88 @@ describe('buildSubagentPolicy', () => {
     });
   });
 
-  it('throws for a configured unknown agent model key', () => {
+  it('resolves cross-provider provider/model references in aliases and agent overrides', () => {
+    const policy = buildSubagentPolicy('go', 'deepseek-v4.1-flash', {
+      go: {
+        models: { 'deepseek-v4.1-flash': model('deepseek-v4.1-flash') },
+        aliases: { subagent: 'ray/coder', lightweight: 'ray/coder' },
+      },
+      ray: {
+        models: { coder: model('coder'), spark: model('spark') },
+      },
+    });
+
+    expect(policy.agents).toEqual({
+      'general-purpose': { model: 'ray/coder', source: 'subagent tier' },
+      Explore: { model: 'ray/coder', source: 'lightweight tier' },
+      Plan: { model: 'go/deepseek-v4.1-flash', source: 'parent model' },
+    });
+    expect(policy.models.ray).toEqual({ coder: 'coder' });
+  });
+
+  it('resolves a cross-provider agent override to the target modelID', () => {
+    const policy = buildSubagentPolicy('trackable', 'auto', {
+      trackable: {
+        models: { auto: model('auto') },
+        agents: { Explore: 'ray/coder' },
+      },
+      ray: {
+        models: { coder: model('qwen3.8-27b') },
+      },
+    });
+
+    expect(policy.agents.Explore).toEqual({ model: 'ray/qwen3.8-27b', source: 'agent override' });
+    expect(policy.models.ray).toEqual({ coder: 'qwen3.8-27b', 'qwen3.8-27b': 'qwen3.8-27b' });
+  });
+
+  it('throws for configured unknown local and cross-provider model refs', () => {
     expect(() =>
       buildSubagentPolicy('trackable', 'auto', {
-        models: { main: model('auto') },
-        agents: { Explore: 'missing' },
+        trackable: {
+          models: { main: model('auto') },
+          agents: { Explore: 'missing' },
+        },
       }),
-    ).toThrow('unknown model key "missing" for agent "Explore"');
+    ).toThrow('unknown model key "missing" for provider "trackable"');
+    expect(() =>
+      buildSubagentPolicy('trackable', 'auto', {
+        trackable: {
+          models: { main: model('auto') },
+          agents: { Explore: 'ghost/coder' },
+        },
+      }),
+    ).toThrow('unknown provider "ghost"');
   });
 });
 
 describe('subagent policy serialization', () => {
-  it('round-trips a valid policy and rejects cross-provider policies', () => {
-    const policy = buildSubagentPolicy('kimi', 'main-id', { models: { main: model('main-id') } });
+  it('round-trips a valid policy', () => {
+    const policy = buildSubagentPolicy('kimi', 'main-id', { kimi: { models: { main: model('main-id') } } });
     expect(parseSubagentPolicy(serializeSubagentPolicy(policy))).toEqual(policy);
-    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, allowCrossProvider: true }))).toThrow(
-      'allowCrossProvider must be false',
-    );
   });
 
-  it('rejects missing, empty, and malformed parentModels', () => {
-    const policy = buildSubagentPolicy('kimi', 'main-id', { models: { main: model('main-id') } });
-
-    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, parentModels: undefined }))).toThrow(
-      'subagent policy parentModels must be a non-empty array',
+  it('accepts a cross-provider agent model and rejects malformed models', () => {
+    const policy = buildSubagentPolicy('go', 'flash', {
+      go: {
+        models: { flash: model('flash') },
+        aliases: { subagent: 'ray/coder' },
+      },
+      ray: { models: { coder: model('coder') } },
+    });
+    expect(parseSubagentPolicy(serializeSubagentPolicy(policy)).agents['general-purpose']?.model).toBe('ray/coder');
+    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, models: undefined }))).toThrow(
+      'subagent policy models must be an object',
     );
-    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, parentModels: [] }))).toThrow(
-      'subagent policy parentModels must be a non-empty array',
+    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, models: {} }))).toThrow(
+      'subagent policy models must include parentProvider "go"',
     );
-    expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, parentModels: ['main', 42] }))).toThrow(
-      'subagent policy parentModels[1] must be a non-empty string',
-    );
+    expect(() =>
+      parseSubagentPolicy(JSON.stringify({ ...policy, models: { go: { flash: 42 } } })),
+    ).toThrow('subagent policy model "flash" for provider "go" must be a non-empty string');
   });
 
-  it('rejects bare and cross-provider parent and agent models', () => {
-    const policy = buildSubagentPolicy('kimi', 'main-id', { models: { main: model('main-id') } });
+  it('rejects bare and mismatched parent models and bare agent models', () => {
+    const policy = buildSubagentPolicy('kimi', 'main-id', { kimi: { models: { main: model('main-id') } } });
 
     expect(() => parseSubagentPolicy(JSON.stringify({ ...policy, parentModel: 'main-id' }))).toThrow(
       'subagent policy parentModel must be a fully qualified provider/modelID',
@@ -125,7 +184,7 @@ describe('subagent policy serialization', () => {
           agents: { Explore: { model: 'other/small-id', source: 'test' } },
         }),
       ),
-    ).toThrow('subagent policy agent "Explore" model provider must equal parentProvider "kimi"');
+    ).toThrow('subagent policy agent "Explore" provider "other" is not in models');
   });
 });
 

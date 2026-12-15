@@ -41,6 +41,8 @@ providers:
     #
     # agents: granular per-agent overrides (agent name → model key). Merged over
     # the tier defaults; known agents: general-purpose, Explore, Plan.
+    # Any tier or agent value may be a cross-provider ref "provider/modelKey"
+    # (e.g. `subagent: ray/coder`) to run that subagent on another provider.
     # Set every agent to the same key on single-model servers (oMLX) to avoid thrashing.
     aliases:
       subagent: sonnet

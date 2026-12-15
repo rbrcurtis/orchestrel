@@ -153,6 +153,32 @@ describe('validateProviders', () => {
     expect(tiers.join('\n')).toMatch(/subagent tier points at model "ghost"/);
   });
 
+  it('validates cross-provider subagent model refs and allows them when defined', () => {
+    const valid = validateProviders({
+      ...ok,
+      providers: {
+        ...providers,
+        ray: { baseUrl: 'http://127.0.0.1:11434', models: { coder: { modelID: 'coder', contextWindow: 100000 } } },
+        anthropic: {
+          ...providers.anthropic,
+          aliases: { subagent: 'ray/coder' },
+          agents: { Explore: 'ray/coder' },
+        },
+      },
+    });
+    expect(valid).toEqual([]);
+
+    const invalid = validateProviders({
+      ...ok,
+      providers: {
+        anthropic: { ...providers.anthropic, agents: { Explore: 'ray/missing' } },
+        ray: { baseUrl: 'http://127.0.0.1:11434', models: { coder: { modelID: 'coder', contextWindow: 100000 } } },
+      },
+    });
+    expect(invalid.join('\n')).toMatch(/agent "Explore" points at model "ray\/missing"/);
+    expect(invalid.join('\n')).toMatch(/provider "ray" does not define "missing"/);
+  });
+
   it('allows clearing every provider', () => {
     expect(validateProviders({ providers: {}, defaultProvider: '', defaultModel: '' })).toEqual([]);
   });

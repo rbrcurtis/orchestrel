@@ -140,20 +140,25 @@ export function validateProviders(input: ProviderFileInput): string[] {
       problems.push(`Provider "${id}" needs a baseUrl, or an "oauth" extension name instead.`);
     }
 
-    const tierRefs = rawMap(p.aliases);
-    for (const [tier, ref] of Object.entries(tierRefs)) {
-      if (!aliases.includes(String(ref))) {
-        problems.push(
-          `Provider "${id}" ${tier} tier points at model "${String(ref)}", which it does not define (${aliases.join(', ') || 'none'}).`,
-        );
+    const refs: Array<[string, string]> = [
+      ...Object.entries(rawMap(p.aliases)).map(([tier, ref]) => [`${tier} tier`, String(ref)] as [string, string]),
+      ...Object.entries(rawMap(p.agents)).map(([agent, ref]) => [`agent "${agent}"`, String(ref)] as [string, string]),
+    ];
+    for (const [slot, ref] of refs) {
+      const slash = ref.indexOf('/');
+      let problem: string | undefined;
+      if (slash > 0) {
+        const targetId = ref.slice(0, slash);
+        const modelKey = ref.slice(slash + 1);
+        const targetAliases = Object.keys(rawMap(input.providers[targetId]?.models));
+        if (!ids.includes(targetId)) problem = `provider "${targetId}" is not configured`;
+        else if (!targetAliases.includes(modelKey)) {
+          problem = `provider "${targetId}" does not define "${modelKey}" (${targetAliases.join(', ') || 'none'})`;
+        }
+      } else if (!aliases.includes(ref)) {
+        problem = `it does not define "${ref}" (${aliases.join(', ') || 'none'})`;
       }
-    }
-    for (const [agent, ref] of Object.entries(rawMap(p.agents))) {
-      if (!aliases.includes(String(ref))) {
-        problems.push(
-          `Provider "${id}" agent "${agent}" points at model "${String(ref)}", which it does not define (${aliases.join(', ') || 'none'}).`,
-        );
-      }
+      if (problem) problems.push(`Provider "${id}" ${slot} points at model "${ref}", but ${problem}.`);
     }
   }
 

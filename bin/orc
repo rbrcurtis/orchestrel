@@ -121,7 +121,7 @@ async function main() {
   // ambiguous (pi's built-in openrouter also has "auto") and pi rejects
   // ambiguous bare ids. "provider/id" resolves to exactly our provider.
   const modelSpec = `${resolved.providerId}/${model.modelID}`;
-  const policy = buildSubagentPolicy(resolved.providerId, model.modelID, provider);
+  const policy = buildSubagentPolicy(resolved.providerId, model.modelID, config.providers);
   const policyJson = serializeSubagentPolicy(policy);
   const piArgs = buildPiArgs(modelSpec, passthroughArgs, prompt, piThinking);
 

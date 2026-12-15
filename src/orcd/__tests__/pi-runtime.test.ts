@@ -354,6 +354,46 @@ describe('createPiRuntimeSession', () => {
     expect(mockFind).toHaveBeenCalledWith('trackable', 'claude-sonnet-4-6');
   });
 
+  it('registers cross-provider subagent target providers on the session registry', async () => {
+    const { createPiRuntimeSession } = await import('../pi-runtime');
+    const registry = { find: mockFind, registerProvider: vi.fn() };
+    mockModelRegistryCreate.mockReturnValue(registry);
+
+    await createPiRuntimeSession({
+      cwd: '/repo',
+      providerId: 'go',
+      modelId: 'deepseek-v4.1-flash',
+      provider: {
+        type: 'openai',
+        label: 'Go',
+        baseUrl: 'https://opencode.ai/inference/go/openai/v1',
+        apiKey: 'go-key',
+        aliases: { subagent: 'ray/coder', lightweight: 'ray/coder' },
+        models: {
+          'deepseek-v4.1-flash': { label: 'DeepSeek', modelID: 'deepseek-v4.1-flash', contextWindow: 1_000_000 },
+        },
+      },
+      providers: {
+        ray: {
+          type: 'anthropic',
+          label: 'Ray',
+          baseUrl: 'http://127.0.0.1:11434',
+          apiKey: '',
+          authToken: 'ray',
+          models: {
+            coder: { label: 'Coder', modelID: 'coder', contextWindow: 500_000 },
+          },
+        },
+      },
+    });
+
+    expect(mockSetRuntimeApiKey).toHaveBeenCalledWith('ray', 'ray');
+    expect(registry.registerProvider).toHaveBeenCalledWith(
+      'ray',
+      expect.objectContaining({ name: 'Ray', baseUrl: 'http://127.0.0.1:11434' }),
+    );
+  });
+
   it('uses the native Google API for Gemini-compatible providers', async () => {
     const { createPiRuntimeSession } = await import('../pi-runtime');
     const registry = { find: mockFind, registerProvider: vi.fn() };

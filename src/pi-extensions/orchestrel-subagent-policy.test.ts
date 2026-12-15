@@ -19,11 +19,17 @@ type Request = {
 const trackablePolicy: OrchestrelSubagentPolicy = {
   parentProvider: 'trackable',
   parentModel: 'trackable/auto',
-  parentModels: ['auto', 'claude-sonnet-4-6', 'claude-opus-4-6', 'gpt-5.6-sol'],
+  models: {
+    trackable: {
+      auto: 'auto',
+      'claude-sonnet-4-6': 'claude-sonnet-4-6',
+      'claude-opus-4-6': 'claude-opus-4-6',
+      'gpt-5.6-sol': 'gpt-5.6-sol',
+    },
+  },
   agents: {
     Explore: { model: 'trackable/claude-opus-4-6', source: 'lightweight tier' },
   },
-  allowCrossProvider: false,
 };
 
 function loadPolicyFactory(
@@ -82,6 +88,40 @@ describe('Orchestrel subagent policy extension', () => {
       parentModel: 'trackable/auto',
     });
     expect(explicit.decision).toEqual({ model: 'trackable/auto', source: 'explicit' });
+  });
+
+  it('accepts explicit cross-provider models configured as subagent targets', () => {
+    const bus = createEventBus();
+    const policy: OrchestrelSubagentPolicy = {
+      parentProvider: 'go',
+      parentModel: 'go/flash',
+      models: {
+        go: { flash: 'flash' },
+        ray: { coder: 'qwen3.8-27b', 'qwen3.8-27b': 'qwen3.8-27b' },
+      },
+      agents: { Explore: { model: 'ray/qwen3.8-27b', source: 'lightweight tier' } },
+    };
+    loadPolicyFactory(bus, policy);
+
+    expect(
+      request(bus, {
+        agentType: 'Explore',
+        requestedModel: 'ray/coder',
+        parentProvider: 'go',
+        parentModel: 'go/flash',
+      }).decision,
+    ).toEqual({ model: 'ray/qwen3.8-27b', source: 'explicit' });
+
+    expect(
+      request(bus, {
+        agentType: 'Explore',
+        requestedModel: 'ray/spark',
+        parentProvider: 'go',
+        parentModel: 'go/flash',
+      }).decision,
+    ).toEqual({
+      error: 'Subagent model "ray/spark" is not allowed. This session uses provider "go".',
+    });
   });
 
   it('accepts a dynamically changed parent model on the policy provider', () => {
@@ -227,9 +267,8 @@ describe('Orchestrel subagent policy extension', () => {
         createOrchestrelSubagentPolicyExtension({
           parentProvider: 'chatgpt',
           parentModel: 'chatgpt/gpt-5.5',
-          parentModels: ['gpt-5.5', 'gpt-5.4-nano'],
+          models: { chatgpt: { 'gpt-5.5': 'gpt-5.5', 'gpt-5.4-nano': 'gpt-5.4-nano' } },
           agents: { Explore: { model: 'chatgpt/gpt-5.4-nano', source: 'lightweight tier' } },
-          allowCrossProvider: false,
         }),
       ],
     });

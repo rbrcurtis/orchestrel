@@ -106,7 +106,11 @@ export function providerFromForm(form: ProviderForm, original?: RawProvider): Ra
 }
 
 /** Field-level problems the form can see; the node validates the merged file again. */
-export function validateForm(form: ProviderForm, otherIds: string[]): string[] {
+export function validateForm(
+  form: ProviderForm,
+  otherIds: string[],
+  modelsByProvider: Record<string, string[]>,
+): string[] {
   const problems: string[] = [];
   const id = form.id.trim();
 
@@ -134,7 +138,21 @@ export function validateForm(form: ProviderForm, otherIds: string[]): string[] {
     ['lightweight tier', form.aliases.lightweight],
     ...Object.entries(form.agents).map(([agent, ref]) => [`agent ${agent}`, ref] as [string, string]),
   ] as Array<[string, string]>) {
-    if (ref && !aliases.includes(ref)) problems.push(`The ${slot} points at "${ref}", which is not one of this provider's models.`);
+    if (!ref) continue;
+    const slash = ref.indexOf('/');
+    if (slash > 0) {
+      const targetId = ref.slice(0, slash);
+      const modelKey = ref.slice(slash + 1);
+      if (targetId === id) {
+        if (!aliases.includes(modelKey)) problems.push(`The ${slot} points at "${ref}", which is not one of this provider's models.`);
+        continue;
+      }
+      const targetModels = modelsByProvider[targetId];
+      if (!targetModels) problems.push(`The ${slot} points at provider "${targetId}", which is not configured.`);
+      else if (!targetModels.includes(modelKey)) problems.push(`The ${slot} points at "${ref}", which provider "${targetId}" does not define.`);
+      continue;
+    }
+    if (!aliases.includes(ref)) problems.push(`The ${slot} points at "${ref}", which is not one of this provider's models.`);
   }
 
   return problems;

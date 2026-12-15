@@ -15,10 +15,14 @@ interface AgentPolicy {
 export interface OrchestrelSubagentPolicy {
   parentProvider: string;
   parentModel: string;
-  /** Every model this session's provider offers, by config key and modelID. */
-  parentModels: string[];
+  models: Record<string, Record<string, string>>;
   agents: Record<string, AgentPolicy>;
-  allowCrossProvider: false;
+}
+
+export interface ResolvedSubagentTarget {
+  providerId: string;
+  modelKey: string;
+  modelID: string;
 }
 
 const DEFAULT_TIERS = {
@@ -38,52 +42,65 @@ function isManagedAgentFile(contents: string): boolean {
   return false;
 }
 
-function modelForTier(
-  tier: keyof ProviderAliases,
-  provider: Pick<ProviderDef, 'models' | 'aliases'>,
-): string | undefined {
-  const models = Object.values(provider.models);
-  const first = models[0];
-  if (!first) return undefined;
-
-  const key = provider.aliases?.[tier];
-  if (key) {
-    const model = provider.models[key];
-    if (!model) throw new Error(`unknown model key "${key}" for ${tier} tier`);
-    return model.modelID;
-  }
-
-  const [, second = first, third = second] = models;
-  return tier === 'subagent' ? second.modelID : third.modelID;
+export function resolveSubagentTarget(
+  ref: string,
+  defaultProviderId: string,
+  providers: Record<string, Pick<ProviderDef, 'models'>>,
+): ResolvedSubagentTarget {
+  const slash = ref.indexOf('/');
+  const providerId = slash > 0 ? ref.slice(0, slash) : defaultProviderId;
+  const modelKey = slash > 0 ? ref.slice(slash + 1) : ref;
+  const provider = providers[providerId];
+  if (!provider) throw new Error(`unknown provider "${providerId}" in subagent model "${ref}"`);
+  const model = provider.models[modelKey];
+  if (!model) throw new Error(`unknown model key "${modelKey}" for provider "${providerId}" in subagent model "${ref}"`);
+  return { providerId, modelKey, modelID: model.modelID };
 }
 
 export function buildSubagentPolicy(
   providerId: string,
   parentModelId: string,
-  provider: Pick<ProviderDef, 'models' | 'aliases' | 'agents'>,
+  providers: Record<string, Pick<ProviderDef, 'models' | 'aliases' | 'agents'>>,
 ): OrchestrelSubagentPolicy {
+  const provider = providers[providerId];
+  if (!provider) throw new Error(`unknown provider "${providerId}"`);
+
+  const models: Record<string, Record<string, string>> = {};
+  const allow = (target: ResolvedSubagentTarget) => {
+    const map = (models[target.providerId] ??= {});
+    map[target.modelKey] = target.modelID;
+    map[target.modelID] = target.modelID;
+  };
+
+  for (const [key, model] of Object.entries(provider.models)) {
+    allow({ providerId, modelKey: key, modelID: model.modelID });
+  }
+
   const agents: Record<string, AgentPolicy> = {};
 
   for (const [name, tier] of Object.entries(DEFAULT_TIERS)) {
-    const modelId = modelForTier(tier, provider);
-    if (modelId) agents[name] = { model: `${providerId}/${modelId}`, source: `${tier} tier` };
+    const keys = Object.keys(provider.models);
+    const firstKey = keys[0];
+    if (!firstKey) continue;
+    const alias = provider.aliases?.[tier];
+    const key = alias ? alias : tier === 'subagent' ? (keys[1] ?? firstKey) : (keys[2] ?? keys[1] ?? firstKey);
+    const target = resolveSubagentTarget(key, providerId, providers);
+    allow(target);
+    agents[name] = { model: `${target.providerId}/${target.modelID}`, source: `${tier} tier` };
   }
   agents.Plan = { model: `${providerId}/${parentModelId}`, source: 'parent model' };
 
-  for (const [name, key] of Object.entries(provider.agents ?? {})) {
-    const model = provider.models[key];
-    if (!model) throw new Error(`unknown model key "${key}" for agent "${name}"`);
-    agents[name] = { model: `${providerId}/${model.modelID}`, source: 'agent override' };
+  for (const [name, ref] of Object.entries(provider.agents ?? {})) {
+    const target = resolveSubagentTarget(ref, providerId, providers);
+    allow(target);
+    agents[name] = { model: `${target.providerId}/${target.modelID}`, source: 'agent override' };
   }
-
-  const parentModels = [...new Set(Object.entries(provider.models).flatMap(([key, model]) => [key, model.modelID]))];
 
   return {
     parentProvider: providerId,
     parentModel: `${providerId}/${parentModelId}`,
-    parentModels,
+    models,
     agents,
-    allowCrossProvider: false,
   };
 }
 
@@ -95,13 +112,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function validateQualifiedModel(value: unknown, parentProvider: string, field: string): string {
+function validateQualifiedModel(value: unknown, field: string): string {
   if (typeof value !== 'string' || !/^[^/\s]+\/\S+$/.test(value)) {
     throw new Error(`${field} must be a fully qualified provider/modelID`);
-  }
-  const [provider] = value.split('/');
-  if (provider !== parentProvider) {
-    throw new Error(`${field} provider must equal parentProvider "${parentProvider}"`);
   }
   return value;
 }
@@ -117,17 +130,28 @@ export function parseSubagentPolicy(value: string): OrchestrelSubagentPolicy {
   if (typeof parsed.parentProvider !== 'string' || !parsed.parentProvider) {
     throw new Error('subagent policy parentProvider must be a non-empty string');
   }
-  const parentModel = validateQualifiedModel(parsed.parentModel, parsed.parentProvider, 'subagent policy parentModel');
-  if (!Array.isArray(parsed.parentModels) || parsed.parentModels.length === 0) {
-    throw new Error('subagent policy parentModels must be a non-empty array');
+  const parentModel = validateQualifiedModel(parsed.parentModel, 'subagent policy parentModel');
+  if (parentModel.slice(0, parentModel.indexOf('/')) !== parsed.parentProvider) {
+    throw new Error(`subagent policy parentModel provider must equal parentProvider "${parsed.parentProvider}"`);
   }
-  const parentModels = parsed.parentModels.map((value, index) => {
-    if (typeof value !== 'string' || !value) {
-      throw new Error(`subagent policy parentModels[${index}] must be a non-empty string`);
+  if (!isRecord(parsed.models)) throw new Error('subagent policy models must be an object');
+
+  const models: Record<string, Record<string, string>> = {};
+  for (const [providerId, entries] of Object.entries(parsed.models)) {
+    if (!providerId) throw new Error('subagent policy models provider ids must be non-empty');
+    if (!isRecord(entries)) throw new Error(`subagent policy models for provider "${providerId}" must be an object`);
+    const map: Record<string, string> = {};
+    for (const [name, modelId] of Object.entries(entries)) {
+      if (!name || typeof modelId !== 'string' || !modelId) {
+        throw new Error(`subagent policy model "${name}" for provider "${providerId}" must be a non-empty string`);
+      }
+      map[name] = modelId;
     }
-    return value;
-  });
-  if (parsed.allowCrossProvider !== false) throw new Error('allowCrossProvider must be false');
+    models[providerId] = map;
+  }
+  if (!models[parsed.parentProvider]) {
+    throw new Error(`subagent policy models must include parentProvider "${parsed.parentProvider}"`);
+  }
   if (!isRecord(parsed.agents)) throw new Error('subagent policy agents must be an object');
 
   const agents: Record<string, AgentPolicy> = {};
@@ -135,18 +159,19 @@ export function parseSubagentPolicy(value: string): OrchestrelSubagentPolicy {
     if (!isRecord(agent) || typeof agent.source !== 'string' || !agent.source) {
       throw new Error(`subagent policy agent "${name}" must have non-empty model and source strings`);
     }
-    agents[name] = {
-      model: validateQualifiedModel(agent.model, parsed.parentProvider, `subagent policy agent "${name}" model`),
-      source: agent.source,
-    };
+    const model = validateQualifiedModel(agent.model, `subagent policy agent "${name}" model`);
+    const provider = model.slice(0, model.indexOf('/'));
+    if (!models[provider]) {
+      throw new Error(`subagent policy agent "${name}" provider "${provider}" is not in models`);
+    }
+    agents[name] = { model, source: agent.source };
   }
 
   return {
     parentProvider: parsed.parentProvider,
     parentModel,
-    parentModels,
+    models,
     agents,
-    allowCrossProvider: false,
   };
 }
 

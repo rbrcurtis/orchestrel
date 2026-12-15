@@ -367,6 +367,8 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
   });
   const modelRegistry = new ModelRegistry(modelRuntime);
   const providerId = opts.provider && usesBuiltInProvider(opts.provider) ? opts.provider.type : opts.providerId;
+  const configuredProviders: Record<string, RuntimeProvider> = { ...(opts.providers ?? {}) };
+  if (opts.provider) configuredProviders[providerId] = opts.provider;
   if (opts.provider) await setRuntimeApiKey(modelRuntime, providerId, opts.provider.apiKey || opts.provider.authToken);
   if (opts.provider && providerId === opts.providerId) {
     registerOrchestrelProvider(modelRegistry, opts.providerId, opts.provider, isAdaptiveEffort(opts.effort));
@@ -393,13 +395,21 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
   // Legacy managed files were process-global configuration. Remove them before
   // discovery; the policy extension below is isolated to this session's loader.
   cleanupManagedSubagentFiles(opts.cwd);
-  const policy = buildSubagentPolicy(
-    providerId,
-    modelId,
-    opts.provider ?? {
-      models: { [opts.modelId]: { label: opts.modelId, modelID: modelId, contextWindow: 200_000 } },
-    },
-  );
+  const policyProviders = configuredProviders[providerId]
+    ? configuredProviders
+    : {
+        ...configuredProviders,
+        [providerId]: {
+          models: { [opts.modelId]: { label: opts.modelId, modelID: modelId, contextWindow: 200_000 } },
+        },
+      };
+  const policy = buildSubagentPolicy(providerId, modelId, policyProviders);
+  for (const targetId of Object.keys(policy.models)) {
+    if (targetId === providerId) continue;
+    const target = configuredProviders[targetId];
+    if (!target) throw new Error(`subagent target provider "${targetId}" is not configured`);
+    await ensureProvider(targetId, target);
+  }
   const eventBus = createEventBus();
   const prefsBlock = opts.prefs ? prefsSystemBlock(opts.prefs) : undefined;
   const resourceLoader = new DefaultResourceLoader({

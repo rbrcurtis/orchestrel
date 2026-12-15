@@ -2,7 +2,7 @@
 import { readFileSync, existsSync } from 'fs';
 import { resolve } from 'path';
 import { parse as parseYaml } from 'yaml';
-import type { ProviderAliases } from './subagent-policy';
+import { resolveSubagentTarget, type ProviderAliases } from './subagent-policy';
 
 export interface OpenRouterRouting {
   order?: string[];
@@ -249,6 +249,20 @@ export function parseConfig(yamlStr: string, env: Record<string, string | undefi
       ...(aliases ? { aliases } : {}),
       ...(agents ? { agents } : {}),
     };
+  }
+
+  for (const [id, provider] of Object.entries(providers)) {
+    const refs = [
+      ...Object.entries(provider.aliases ?? {}).map(([tier, ref]) => [`${tier} tier`, ref] as const),
+      ...Object.entries(provider.agents ?? {}).map(([agent, ref]) => [`agent "${agent}"`, ref] as const),
+    ];
+    for (const [slot, ref] of refs) {
+      try {
+        resolveSubagentTarget(ref, id, providers);
+      } catch (err) {
+        throw new Error(`config: provider "${id}" ${slot}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   const rawListen = (raw.listen ?? {}) as Record<string, unknown>;

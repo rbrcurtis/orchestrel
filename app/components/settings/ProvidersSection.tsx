@@ -52,11 +52,17 @@ export default observer(function ProvidersSection() {
     setEditing((e) => (e ? { ...e, form: { ...e.form, ...next } } : e));
   }
 
+  const editingId = editing?.form.id.trim() ?? '';
+  const modelsByProvider: Record<string, string[]> = Object.fromEntries(
+    store.entries.map(([pid, def]) => [pid, Object.keys((def.models ?? {}) as Record<string, unknown>)]),
+  );
+  if (editing) modelsByProvider[editingId] = editing.form.models.map((m) => m.alias.trim()).filter(Boolean);
+
   function commit() {
     if (!editing) return;
     const id = editing.form.id.trim();
     const takenIds = Object.keys(store.providers).filter((p) => editing.isNew || p !== id);
-    const found = validateForm(editing.form, takenIds);
+    const found = validateForm(editing.form, takenIds, modelsByProvider);
     if (found.length > 0) {
       setProblems(found);
       return;
@@ -74,6 +80,9 @@ export default observer(function ProvidersSection() {
 
   const nodeDefaults = config.nodeByName(nodeName)?.defaults;
   const defaultAliases = Object.keys((store.providers[store.defaultProvider]?.models ?? {}) as Record<string, unknown>);
+  const modelRefs = Object.entries(modelsByProvider).flatMap(([pid, keys]) =>
+    keys.map((key) => (pid === editingId ? key : `${pid}/${key}`)),
+  );
 
   return (
     <div className="space-y-5">
@@ -107,6 +116,7 @@ export default observer(function ProvidersSection() {
       {editing && (
         <ProviderFormCard
           editing={editing}
+          modelRefs={modelRefs}
           problems={problems}
           patch={patch}
           onCancel={() => {
@@ -278,6 +288,7 @@ function PresetRow({ onPick }: { onPick: (key: string) => void }) {
 
 function ProviderFormCard({
   editing,
+  modelRefs,
   problems,
   patch,
   onCancel,
@@ -287,6 +298,7 @@ function ProviderFormCard({
   testResult,
 }: {
   editing: Editing;
+  modelRefs: string[];
   problems: string[];
   patch: (next: Partial<ProviderForm>) => void;
   onCancel: () => void;
@@ -296,7 +308,8 @@ function ProviderFormCard({
   testResult: ProviderTestResult | null;
 }) {
   const form = editing.form;
-  const aliases = form.models.map((m) => m.alias.trim()).filter(Boolean);
+  const optionsFor = (current: string) =>
+    current && current !== 'none' && !modelRefs.includes(current) ? [...modelRefs, current] : modelRefs;
 
   function setModel(index: number, next: Partial<ProviderForm['models'][number]>) {
     patch({ models: form.models.map((m, i) => (i === index ? { ...m, ...next } : m)) });
@@ -481,7 +494,7 @@ function ProviderFormCard({
                   </SelectTrigger>
                   <SelectContent position="popper" sideOffset={4}>
                     <SelectItem value="none">—</SelectItem>
-                    {aliases.map((a) => (
+                    {optionsFor(form.aliases.subagent).map((a) => (
                       <SelectItem key={a} value={a}>
                         {a}
                       </SelectItem>
@@ -501,7 +514,7 @@ function ProviderFormCard({
                   </SelectTrigger>
                   <SelectContent position="popper" sideOffset={4}>
                     <SelectItem value="none">—</SelectItem>
-                    {aliases.map((a) => (
+                    {optionsFor(form.aliases.lightweight).map((a) => (
                       <SelectItem key={a} value={a}>
                         {a}
                       </SelectItem>
@@ -524,7 +537,7 @@ function ProviderFormCard({
                     </SelectTrigger>
                     <SelectContent position="popper" sideOffset={4}>
                       <SelectItem value="none">inherit tier</SelectItem>
-                      {aliases.map((a) => (
+                      {optionsFor(form.agents[agent] || '').map((a) => (
                         <SelectItem key={a} value={a}>
                           {a}
                         </SelectItem>

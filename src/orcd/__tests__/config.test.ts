@@ -87,6 +87,40 @@ providers:
     expect(cfg.providers.ray.modelLabels?.spark).toEqual({ alias: 'spark', label: 'Spark', contextWindow: 65536 });
   });
 
+  it('parses and validates cross-provider subagent refs', () => {
+    const yaml = `
+listen: { host: 127.0.0.1, port: 7420 }
+authToken: tok
+defaultProvider: go
+defaultModel: flash
+providers:
+  go:
+    label: Go
+    baseUrl: https://opencode.ai/inference/go/openai/v1
+    apiKey: go-key
+    aliases:
+      subagent: ray/coder
+      lightweight: ray/coder
+    agents:
+      Explore: ray/coder
+    models:
+      flash: { label: Flash, modelID: deepseek-v4.1-flash, contextWindow: 1000000 }
+  ray:
+    label: Ray
+    baseUrl: http://127.0.0.1:11434
+    authToken: ray
+    models:
+      coder: { label: Coder, modelID: qwen3.8-27b, contextWindow: 500000 }
+`;
+    const cfg = parseConfig(yaml, {});
+    expect(cfg.providers.go.aliases).toEqual({ subagent: 'ray/coder', lightweight: 'ray/coder' });
+    expect(cfg.providers.go.agents).toEqual({ Explore: 'ray/coder' });
+    expect(() => parseConfig(yaml.replace('ray/coder', 'ray/missing'), {})).toThrow(
+      'config: provider "go" subagent tier: unknown model key "missing" for provider "ray"',
+    );
+    expect(() => parseConfig(yaml.replace('ray/coder', 'ghost/coder'), {})).toThrow('unknown provider "ghost"');
+  });
+
   it('resolves env vars in apiKey', () => {
     const yaml = `
 listen: { host: 127.0.0.1, port: 7420 }
