@@ -1,10 +1,7 @@
-// app/lib/use-slots.ts
 import { useState, useEffect, useRef } from 'react';
 import { resolvePinnedCards, type SlotState, type PinTarget } from './resolve-pin';
 import type { ProjectFilter } from './project-filter';
 import type { Card } from '../../src/shared/ws-protocol';
-
-// ─── localStorage helpers ────────────────────────────────────────────────────
 
 const SLOTS_KEY = 'dispatcher-slots';
 const OLD_SLOTS_KEY = 'dispatcher-column-slots';
@@ -24,11 +21,8 @@ function writeLocalStorage<T>(key: string, value: T) {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
-// ─── One-time migration from old two-array format ────────────────────────────
-
 function migrateSlots(): SlotState[] | null {
   if (typeof window === 'undefined') return null;
-  // If new key already exists, skip migration (prefer new format) but clean up old keys
   if (localStorage.getItem(SLOTS_KEY) != null) {
     localStorage.removeItem(OLD_SLOTS_KEY);
     localStorage.removeItem(OLD_PINS_KEY);
@@ -57,20 +51,12 @@ function migrateSlots(): SlotState[] | null {
   return result;
 }
 
-// ─── Pure action functions (exported for testing) ────────────────────────────
-
-// Selecting a card does not flash the slot. The flash confirms that something
-// appeared on the board, and that comes from the resolver change effect below; a
-// select that places a card shows the card itself. Flashing on every select —
-// including a card that was already on the board — reads as noise, not feedback.
 export function applySelectCard(
   slots: SlotState[],
   cardId: number,
   cards: Card[],
   resolvedCards: Map<number, number>,
 ): SlotState[] {
-  // Already visible anywhere? Check manual slots, pinned slots (with resolver/override),
-  // and empty slots that may have a virtual resolver result (hotseat).
   for (let i = 0; i < slots.length; i++) {
     const slot = slots[i];
     const displayed =
@@ -86,7 +72,6 @@ export function applySelectCard(
   const projectId = card?.projectId ?? null;
   const next = [...slots];
 
-  // Empty pinned slot for this project?
   if (projectId != null) {
     for (let i = 1; i < next.length; i++) {
       const slot = next[i];
@@ -102,7 +87,6 @@ export function applySelectCard(
     }
   }
 
-  // First empty slot at index >= 1, else slot 0
   const emptyIdx = next.findIndex((s, i) => i >= 1 && s.type === 'empty');
   const targetIdx = emptyIdx >= 0 ? emptyIdx : 0;
   next[targetIdx] = { type: 'manual', cardId };
@@ -117,19 +101,16 @@ export function applyDropCard(
 ): { slots: SlotState[]; flashIndex: number | null } {
   const next = [...slots];
 
-  // Remove card from any other slot where it is stored in state
   for (let i = 0; i < next.length; i++) {
     if (i === slotIndex) continue;
     const slot = next[i];
     if (slot.type === 'manual' && slot.cardId === cardId) {
       next[i] = { type: 'empty' };
     } else if (slot.type === 'pinned' && slot.cardId === cardId) {
-      // Clear override but preserve pin so the resolver can refill it
       next[i] = { type: 'pinned', projectId: slot.projectId };
     }
   }
 
-  // Place card in target slot
   const target = slots[slotIndex];
   if (target.type === 'pinned' && cardProjectId === target.projectId) {
     next[slotIndex] = { type: 'pinned', projectId: target.projectId, cardId };
@@ -151,7 +132,6 @@ export function applyCloseSlot(slots: SlotState[], index: number): SlotState[] {
   return next;
 }
 
-/** Fully remove a slot's pin and card — used by X buttons to dismiss a column. */
 export function applyUnpinSlot(slots: SlotState[], index: number): SlotState[] {
   const next = [...slots];
   next[index] = { type: 'empty' };
@@ -173,14 +153,11 @@ export function applyOnCardCreated(
   if (projectId != null && slots.some((s) => s.type === 'pinned' && s.projectId === projectId)) {
     return { slots, flashIndex: null };
   }
-  // Release hotseat to empty so the resolver picks the best card to show next.
-  // The newly created card will be eligible if it's in review/running.
   const next = [...slots];
   next[0] = { type: 'empty' };
   return { slots: next, flashIndex: null };
 }
 
-/** Release the hotseat manual override — sets slot 0 to empty so the resolver takes over. */
 export function applyReleaseHotseat(slots: SlotState[]): SlotState[] {
   if (slots[0]?.type === 'empty') return slots;
   const next = [...slots];
@@ -210,11 +187,9 @@ export function applyColumnCountChange(slots: SlotState[], newCount: number): Sl
     const padding: SlotState[] = Array(newCount - slots.length).fill({ type: 'empty' as const });
     return [...slots, ...padding];
   }
-  // Shrink: drop empty first, then manual, then pinned. Rightmost first within each group.
-  // Slot 0 is never dropped.
   const toDrop = slots.length - newCount;
   const dropIndices = new Set<number>();
-  const dropOrder: number[][] = [[], [], []]; // [empties, manuals, pinned]
+  const dropOrder: number[][] = [[], [], []];
   for (let i = slots.length - 1; i >= 1; i--) {
     const slot = slots[i];
     if (slot.type === 'empty') dropOrder[0].push(i);
@@ -230,8 +205,6 @@ export function applyColumnCountChange(slots: SlotState[], newCount: number): Sl
   }
   return slots.filter((_, i) => !dropIndices.has(i));
 }
-
-// ─── Event-driven recalc (exported for testing) ─────────────────────────────
 
 /**
  * Detect which slots should recalc based on card column transitions.
@@ -253,7 +226,6 @@ export function findSlotsToRecalc(
   currentResolved: Map<number, number>,
   focusedCardId: number | null,
 ): number[] {
-  // Find cards that changed between review ↔ running
   const changed: Card[] = [];
   const cardById = new Map<number, Card>();
   for (const c of cards) {
@@ -267,9 +239,6 @@ export function findSlotsToRecalc(
 
   if (changed.length === 0) return [];
 
-  // Cards stored in slot state (manual + pinned overrides) OR currently assigned
-  // by the resolver — excluded from the "available review" pool so condition 5
-  // doesn't count a review card that's already occupying another slot.
   const usedCardIds = new Set<number>();
   for (const slot of slots) {
     if (slot.type === 'manual') usedCardIds.add(slot.cardId);
@@ -283,28 +252,21 @@ export function findSlotsToRecalc(
     for (let i = 0; i < slots.length; i++) {
       const slot = slots[i];
 
-      // Condition 1: slot is pinned (including hotseat virtual pin)
       const isPinned = slot.type === 'pinned' || (i === 0 && slot.type === 'empty');
       if (!isPinned) continue;
 
-      // Get the currently displayed card in this slot
       const displayedCardId =
         slot.type === 'pinned' ? (currentResolved.get(i) ?? slot.cardId ?? null) : (currentResolved.get(i) ?? null);
       if (displayedCardId == null) continue;
 
-      // Condition 4: input not focused in this slot
       if (displayedCardId === focusedCardId) continue;
 
-      // Condition 2: currently displayed card is running
       const displayedCard = cardById.get(displayedCardId);
       if (!displayedCard || displayedCard.column !== 'running') continue;
 
-      // Condition 3: changed card matches the pin's project
       const pinProjectId = slot.type === 'pinned' ? slot.projectId : 'all';
       if (pinProjectId !== 'all' && changedCard.projectId !== pinProjectId) continue;
 
-      // Condition 5: a review card is available for this pin — skip if the
-      // recalc would just swap one running card for another
       const hasReview = cards.some(
         (c) =>
           c.column === 'review' &&
@@ -321,8 +283,6 @@ export function findSlotsToRecalc(
 
   return [...result];
 }
-
-// ─── useSlots hook ────────────────────────────────────────────────────────────
 
 export type UseSlotsResult = {
   slots: SlotState[];
@@ -358,7 +318,6 @@ export function useSlots(
   const cardsSeenRef = useRef(cards.length > 0);
   if (cards.length > 0) cardsSeenRef.current = true;
 
-  // Sync array length with columnCount
   useEffect(() => {
     setSlots((prev) => {
       const next = applyColumnCountChange(prev, columnCount);
@@ -368,8 +327,6 @@ export function useSlots(
     });
   }, [columnCount]);
 
-  // Eviction — runs every render (hook lives inside observer(), MobX drives re-renders)
-  // Skip when cards haven't loaded yet to avoid wiping stored slots on first render
   useEffect(() => {
     if (!cardsSeenRef.current) return;
     const existingIds = new Set(cards.map((c) => c.id));
@@ -381,11 +338,9 @@ export function useSlots(
     });
   });
 
-  // Flash detection + sticky resolver: track previous result
   const prevResolvedRef = useRef<Map<number, number>>(new Map());
   const prevCardColumnsRef = useRef<Map<number, string>>(new Map());
 
-  // Compute which slots are locked (user is typing in them — don't swap the card)
   const lockedSlots = new Set<number>();
   if (focusedCardId != null) {
     for (let i = 0; i < slots.length; i++) {
@@ -417,14 +372,12 @@ export function useSlots(
     for (const [i, cardId] of resolvedCards) {
       if (prevResolvedRef.current.get(i) !== cardId) {
         setFlashSlot(i);
-        break; // one flash at a time
+        break;
       }
     }
     prevResolvedRef.current = new Map(resolvedCards);
   });
 
-  // Event-driven recalc: clear sticky when cards transition between review ↔ running.
-  // Must run AFTER flash effect so prevResolvedRef has the current render's values.
   useEffect(() => {
     const slotsToRecalc = findSlotsToRecalc(
       prevCardColumnsRef.current,
@@ -434,14 +387,12 @@ export function useSlots(
       focusedCardId ?? null,
     );
 
-    // Always update the column ref so next render can detect changes
     const nextCols = new Map<number, string>();
     for (const c of cards) nextCols.set(c.id, c.column);
     prevCardColumnsRef.current = nextCols;
 
     if (slotsToRecalc.length === 0) return;
 
-    // Clear sticky + pinned overrides for affected slots
     const next = [...slots];
     let stateChanged = false;
     for (const i of slotsToRecalc) {
@@ -453,7 +404,6 @@ export function useSlots(
       }
     }
 
-    // Force re-render so resolver runs fresh for cleared slots
     if (stateChanged) {
       setSlots(next);
       writeLocalStorage(SLOTS_KEY, next);
@@ -473,7 +423,7 @@ export function useSlots(
     const next = applyCloseSlot(slots, index);
     setSlots(next);
     writeLocalStorage(SLOTS_KEY, next);
-    setFlashSlot(index); // always flash to confirm the action was processed
+    setFlashSlot(index);
   }
 
   function releaseHotseat() {
@@ -492,7 +442,6 @@ export function useSlots(
   }
 
   function selectCard(cardId: number) {
-    // resolvedCards is already computed above in the hook body — reuse it
     const next = applySelectCard(slots, cardId, cards, resolvedCards);
     if (next !== slots) {
       setSlots(next);
