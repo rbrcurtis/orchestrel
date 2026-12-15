@@ -132,6 +132,8 @@ const BoardLayout = observer(function BoardLayout() {
   const promptFocusSeq = useRef(0);
 
   const allCards = Array.from(cardStore.cards.values());
+  const [wheelPaused, setWheelPaused] = useState(false);
+  const [frozenHotseatCardId, setFrozenHotseatCardId] = useState<number | null>(null);
   const {
     slots: columnSlots,
     resolvedCards,
@@ -144,7 +146,7 @@ const BoardLayout = observer(function BoardLayout() {
     onCardCreated,
     flashSlot,
     clearFlash: clearFlashSlot,
-  } = useSlots(columnCount, allCards, projectFilter, focusedCardId);
+  } = useSlots(columnCount, allCards, projectFilter, focusedCardId, frozenHotseatCardId);
 
   useEffect(() => {
     if (columnCount > maxColumns) {
@@ -156,6 +158,7 @@ const BoardLayout = observer(function BoardLayout() {
   const [mobileCardId, setMobileCardId] = useState<number | null>(null);
   const [mobileFlash, setMobileFlash] = useState(false);
   const [wheelEngaged, setWheelEngaged] = useState(false);
+  const wheelOn = isDesktop ? !wheelPaused : wheelEngaged;
   const hotseatCardId = columnSlots[0] == null ? null : displayedCardId(columnSlots[0], 0, resolvedCards);
 
   useEffect(() => {
@@ -243,6 +246,21 @@ const BoardLayout = observer(function BoardLayout() {
   function closeMobileOverlay() {
     setWheelEngaged(false);
     setMobileCardId(null);
+  }
+
+  function toggleWheel() {
+    if (isDesktop) {
+      if (wheelPaused) {
+        setWheelPaused(false);
+        setFrozenHotseatCardId(null);
+      } else {
+        setWheelPaused(true);
+        setFrozenHotseatCardId(hotseatCardId);
+      }
+      return;
+    }
+    if (wheelEngaged) closeMobileOverlay();
+    else engageWheel();
   }
 
   function selectCard(id: number | null, opts?: { focusPrompt?: boolean }) {
@@ -515,12 +533,12 @@ const BoardLayout = observer(function BoardLayout() {
             variant="ghost"
             size="icon"
             className={`shrink-0 ${
-              wheelEngaged
+              wheelOn
                 ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
                 : 'text-muted-foreground'
             }`}
-            onClick={wheelEngaged ? closeMobileOverlay : engageWheel}
-            aria-pressed={wheelEngaged}
+            onClick={toggleWheel}
+            aria-pressed={wheelOn}
             title="Ferris wheel"
           >
             <FerrisWheel className="size-5" />

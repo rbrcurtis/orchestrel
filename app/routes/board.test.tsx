@@ -386,26 +386,52 @@ describe('ferris wheel prompt focus', () => {
     });
   });
 
-  it('desktop: wheel button highlights while the wheel is on and toggles off', async () => {
+  it('desktop: wheel starts on, and turning it off keeps the focused card', async () => {
     const { store } = renderBoard();
 
     act(() => {
-      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
     });
 
     const button = await screen.findByTitle('Ferris wheel');
-    expect(button.getAttribute('aria-pressed')).toBe('false');
-    expect(button.className).not.toContain('text-primary');
-
-    fireEvent.click(button);
     expect(button.getAttribute('aria-pressed')).toBe('true');
     expect(button.className).toContain('text-primary');
     expect(button.className).toContain('bg-primary/10');
     expect(button.className).toContain('border-primary/35');
+    await waitFor(() => expect(screen.getByText('Card 1')).toBeTruthy());
+    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
 
     fireEvent.click(button);
     expect(button.getAttribute('aria-pressed')).toBe('false');
     expect(button.className).not.toContain('text-primary');
+
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'running' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Card 1')).toBeTruthy();
+      expect(screen.queryByText('Card 2')).toBeNull();
+    });
+
+    fireEvent.click(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'done' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+    });
+    await waitFor(() => expect(screen.getByText('Card 2')).toBeTruthy());
   });
 
   it('mobile: wheel button opens the hotseat card and follows the wheel when it turns', async () => {

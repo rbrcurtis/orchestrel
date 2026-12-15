@@ -343,6 +343,7 @@ export function useSlots(
   cards: Card[],
   projectFilter?: ProjectFilter,
   focusedCardId?: number | null,
+  frozenHotseatCardId?: number | null,
 ): UseSlotsResult {
   const [slots, setSlots] = useState<SlotState[]>(() => {
     const migrated = migrateSlots();
@@ -399,12 +400,16 @@ export function useSlots(
       }
     }
   }
+  if (frozenHotseatCardId != null && slots[0]?.type !== 'manual') lockedSlots.add(0);
 
-  // Compute resolver result fresh each render, passing previous for sticky behavior
+  const currentDisplayed =
+    frozenHotseatCardId != null && slots[0]?.type !== 'manual'
+      ? new Map(prevResolvedRef.current).set(0, frozenHotseatCardId)
+      : prevResolvedRef.current;
   const resolvedCards = resolvePinnedCards(
     slots,
     cards,
-    prevResolvedRef.current,
+    currentDisplayed,
     projectFilter,
     lockedSlots.size > 0 ? lockedSlots : undefined,
   );
