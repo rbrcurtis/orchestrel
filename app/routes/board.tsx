@@ -502,6 +502,20 @@ const BoardLayout = observer(function BoardLayout() {
               </PopoverContent>
             </Popover>
           )}
+          <Button
+            variant="ghost"
+            size="icon"
+            className={`shrink-0 ${
+              wheelOn
+                ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
+                : 'text-muted-foreground'
+            }`}
+            onClick={toggleWheel}
+            aria-pressed={wheelOn}
+            title="Ferris wheel"
+          >
+            <FerrisWheel className="size-5" />
+          </Button>
         </div>
         <div className="flex items-center gap-3 min-w-0">
           <div className="hidden lg:flex items-center gap-1 text-muted-foreground">
@@ -529,20 +543,6 @@ const BoardLayout = observer(function BoardLayout() {
             </Button>
           </div>
 
-          <Button
-            variant="ghost"
-            size="icon"
-            className={`shrink-0 ${
-              wheelOn
-                ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
-                : 'text-muted-foreground'
-            }`}
-            onClick={toggleWheel}
-            aria-pressed={wheelOn}
-            title="Ferris wheel"
-          >
-            <FerrisWheel className="size-5" />
-          </Button>
           <Button
             variant="ghost"
             size="icon"
