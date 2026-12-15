@@ -813,6 +813,38 @@ describe('SessionStore stream subscriptions', () => {
     expect(store.subscribedCards.has(77)).toBe(false);
   });
 
+  it('keeps a viewed card history when it leaves review for done', async () => {
+    const emit = vi.fn().mockResolvedValue(undefined);
+    const store = new SessionStore();
+    useWs({ emit });
+    await store.requestStatus(77);
+    store.handleAgentStatus({
+      cardId: 77,
+      active: false,
+      status: 'completed',
+      sessionId: 'sess-viewed',
+      promptsSent: 1,
+      turnsCompleted: 1,
+    });
+    store.getSession(77)!.transcript.accumulator.addUserMessage('server owns this', true);
+    store.addViewer(77);
+
+    store.handleCardColumn(77, 'done', 'review');
+
+    expect(
+      store
+        .getSession(77)
+        ?.transcript.conversation.some((entry) => entry.kind === 'user' && entry.content === 'server owns this'),
+    ).toBe(true);
+    expect(emit).not.toHaveBeenCalledWith('session:unsubscribe', { cardId: 77 });
+
+    store.removeViewer(77);
+    store.releaseCard(77);
+
+    expect(store.getSession(77)).toBeUndefined();
+    expect(emit).toHaveBeenCalledWith('session:unsubscribe', { cardId: 77 });
+  });
+
   it('keeps a card that moves into review or running', async () => {
     for (const column of ['review', 'running']) {
       const emit = vi.fn().mockResolvedValue(undefined);

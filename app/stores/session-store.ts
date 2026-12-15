@@ -414,8 +414,7 @@ export class SessionStore {
     const session = this.sessions.get(cardId);
     if (!session || session.active) return;
     this.cacheStats.evictions += 1;
-    this.forgetCard(cardId);
-    this.subscribedCards.delete(cardId);
+    this.dropCardStream(cardId);
   }
 
   private forgetCard(cardId: number): void {
@@ -438,6 +437,7 @@ export class SessionStore {
     if (STREAMING_COLUMNS.has(column)) return;
     if (previousColumn !== undefined && !STREAMING_COLUMNS.has(previousColumn)) return;
     if (!this.subscribedCards.has(cardId) && !this.sessions.has(cardId)) return;
+    if (this.hasViewer(cardId)) return;
     this.dropCardStream(cardId);
   }
 
