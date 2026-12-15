@@ -23,8 +23,6 @@ import {
 import type { RootStore } from './root-store';
 
 const SLOTS_KEY = 'dispatcher-slots';
-const OLD_SLOTS_KEY = 'dispatcher-column-slots';
-const OLD_PINS_KEY = 'dispatcher-column-pins';
 const COLUMN_COUNT_KEY = 'dispatcher-column-count';
 
 function readLocalStorage<T>(key: string, fallback: T): T {
@@ -55,28 +53,7 @@ export class BoardStore {
 
   constructor(root: RootStore) {
     this.root = root;
-    let initialSlots: SlotState[] | null = null;
-    if (typeof window !== 'undefined') {
-      if (localStorage.getItem(SLOTS_KEY) == null) {
-        const oldSlots = readLocalStorage<(number | null)[] | null>(OLD_SLOTS_KEY, null);
-        const oldPins = readLocalStorage<(number | null)[] | null>(OLD_PINS_KEY, null);
-        if (oldSlots != null || oldPins != null) {
-          const len = Math.max(oldSlots?.length ?? 0, oldPins?.length ?? 0);
-          initialSlots = [];
-          for (let i = 0; i < len; i++) {
-            const pinId = oldPins?.[i] ?? null;
-            const cardId = oldSlots?.[i] ?? null;
-            if (pinId != null) initialSlots.push({ type: 'pinned', projectId: pinId });
-            else if (cardId != null) initialSlots.push({ type: 'manual', cardId });
-            else initialSlots.push({ type: 'empty' });
-          }
-          writeLocalStorage(SLOTS_KEY, initialSlots);
-        }
-      }
-      localStorage.removeItem(OLD_SLOTS_KEY);
-      localStorage.removeItem(OLD_PINS_KEY);
-    }
-    this.slots = initialSlots ?? readLocalStorage<SlotState[]>(SLOTS_KEY, [{ type: 'empty' }]);
+    this.slots = readLocalStorage<SlotState[]>(SLOTS_KEY, [{ type: 'empty' }]);
     this.slots = this.slots.length > 0 ? this.slots : [{ type: 'empty' }];
     this.columnCount = Math.max(1, readLocalStorage(COLUMN_COUNT_KEY, 1));
     this.projectFilter = readProjectFilter();

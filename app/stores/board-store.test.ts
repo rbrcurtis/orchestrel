@@ -52,25 +52,13 @@ afterEach(() => {
   stores.length = 0;
 });
 
-describe('board store persistence and migration', () => {
+describe('board store persistence', () => {
   it('reads initial slots and column count from localStorage', () => {
     const stored: SlotState[] = [{ type: 'empty' }, { type: 'pinned', projectId: 10 }];
     localStorage.setItem('dispatcher-slots', JSON.stringify(stored));
     const store = makeStore([], 2);
     expect(store.board.slots).toEqual(stored);
     expect(store.board.columnCount).toBe(2);
-  });
-
-  it('migrates old slot and pin keys into SlotState[]', () => {
-    localStorage.setItem('dispatcher-column-slots', JSON.stringify([null, 5, null]));
-    localStorage.setItem('dispatcher-column-pins', JSON.stringify([null, null, 10]));
-    const store = makeStore([], 3);
-    expect(store.board.slots[0]).toEqual({ type: 'empty' });
-    expect(store.board.slots[1]).toEqual({ type: 'manual', cardId: 5 });
-    expect(store.board.slots[2]).toEqual({ type: 'pinned', projectId: 10 });
-    expect(localStorage.getItem('dispatcher-column-slots')).toBeNull();
-    expect(localStorage.getItem('dispatcher-column-pins')).toBeNull();
-    expect(JSON.parse(localStorage.getItem('dispatcher-slots')!)[1]).toEqual({ type: 'manual', cardId: 5 });
   });
 
   it('persists slot changes and column count changes', () => {
