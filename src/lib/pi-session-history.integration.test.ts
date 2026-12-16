@@ -1,10 +1,11 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
-import { getPiSessionHistoryPage } from './pi-session-history';
+import { deletePiSessionFiles, getPiSessionHistoryPage } from './pi-session-history';
 import type { TranscriptHistoryRecord } from '../shared/transcript-history';
 import { TRANSCRIPT_PAGE_SIZE } from '../shared/transcript-history';
 
@@ -131,5 +132,30 @@ it('answers an empty page when the session file is gone', async () => {
     expect(page.sessionId).toBe('00000000-0000-4000-8000-000000000000');
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('deletes every JSONL file for a session id and clears its history', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'history-delete-'));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
+  try {
+    const cwd = join(root, 'repo');
+    await mkdir(cwd);
+    const manager = SessionManager.create(cwd, undefined, { id: 'delete-me-session' });
+    manager.appendMessage({ role: 'user', content: 'hello', timestamp: 1 });
+    const file = manager.getSessionFile();
+    if (!file) throw new Error('expected session file');
+    expect(existsSync(file)).toBe(true);
+    expect((await getPiSessionHistoryPage('delete-me-session', cwd, {})).records.length).toBeGreaterThan(0);
+
+    expect(await deletePiSessionFiles('delete-me-session', cwd)).toEqual([file]);
+
+    expect(existsSync(file)).toBe(false);
+    expect((await getPiSessionHistoryPage('delete-me-session', cwd, {})).records).toEqual([]);
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true });
   }
 });

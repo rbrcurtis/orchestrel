@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, statSync } from 'node:fs';
+import { createReadStream, rmSync, statSync } from 'node:fs';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import type { TranscriptHistoryPage, TranscriptHistoryRequest } from '../shared/transcript-history';
 import { TRANSCRIPT_PAGE_SIZE } from '../shared/transcript-history';
@@ -393,6 +393,17 @@ export async function getPiSessionHistoryPage(
     reset,
     ...(sessionStart ? { sessionStart } : {}),
   };
+}
+
+export async function deletePiSessionFiles(sessionId: string, cwd: string): Promise<string[]> {
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+  const paths = getSessionPaths(await SessionManager.list(cwd), sessionId);
+  pathCache.delete(`${cwd}:${sessionId}`);
+  for (const path of paths) {
+    rmSync(path, { force: true });
+    recordCache.delete(path);
+  }
+  return paths;
 }
 
 export async function getPiSessionMessages(sessionId: string, cwd: string): Promise<unknown[]> {

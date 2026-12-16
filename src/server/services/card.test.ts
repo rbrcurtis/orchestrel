@@ -6,6 +6,7 @@ import { DEFAULT_SENTINEL } from '../../shared/ws-protocol';
 
 const mockCancel = vi.fn();
 const mockClose = vi.fn();
+const mockDeleteSession = vi.fn();
 const mockSetSummarizeThreshold = vi.fn();
 const mockSetEffort = vi.fn();
 const mockSetModel = vi.fn();
@@ -44,6 +45,7 @@ const mockOtherNodeClient = {
   getHistory: mockGetHistory,
   cancel: mockCancel,
   close: mockClose,
+  deleteSession: mockDeleteSession,
   setSummarizeThreshold: mockSetSummarizeThreshold,
   setEffort: mockSetEffort,
   setModel: mockSetModel,
@@ -56,6 +58,7 @@ const mockNodeClient = {
   getHistory: mockGetHistory,
   cancel: mockCancel,
   close: mockClose,
+  deleteSession: mockDeleteSession,
   setSummarizeThreshold: mockSetSummarizeThreshold,
   setEffort: mockSetEffort,
   setModel: mockSetModel,
@@ -182,6 +185,31 @@ describe('CardService', () => {
     await cardService.deleteCard(c.id);
     const found = await Card.findOneBy({ id: c.id });
     expect(found).toBeNull();
+  });
+
+  it('deleteCard deletes the session files before removing the card', async () => {
+    const { cardService } = await import('./card');
+    const { projectService } = await import('./project');
+    const project = await projectService.createProject({
+      name: 'Delete session project',
+      path: '/tmp/delete-session-project',
+    });
+    const c = await cardService.createCard({
+      title: 'Delete session',
+      description: 'd',
+      column: 'review',
+      projectId: project.id,
+      worktreeBranch: 'feature-delete',
+    });
+    c.sessionId = 'sess-delete-file';
+    await c.save();
+    mockDeleteSession.mockClear();
+    mockDeleteSession.mockResolvedValueOnce(undefined);
+
+    await cardService.deleteCard(c.id);
+
+    expect(mockDeleteSession).toHaveBeenCalledWith('sess-delete-file', '/tmp/delete-session-project/.worktrees/feature-delete');
+    expect(await Card.findOneBy({ id: c.id })).toBeNull();
   });
 
   it('derives contextWindow from the node capabilities for the project node', async () => {

@@ -205,6 +205,9 @@ export class OrcdServer {
       case 'close':
         this.handleClose(action);
         break;
+      case 'delete_session':
+        void this.handleDeleteSession(client, action);
+        break;
       case 'compact':
         this.handleCompact(client, action);
         break;
@@ -672,6 +675,34 @@ export class OrcdServer {
     session.dispose().catch((err: unknown) => {
       console.error(`[orcd] close error for session ${action.sessionId.slice(0, 8)}:`, err);
     });
+  }
+
+  private async handleDeleteSession(
+    client: ClientState,
+    action: OrcdAction & { action: 'delete_session' },
+  ): Promise<void> {
+    try {
+      const session = this.store.get(action.sessionId);
+      if (session) {
+        this.store.remove(action.sessionId);
+        this.bgcNoopTokens.delete(action.sessionId);
+        this.overflowCompactions.delete(action.sessionId);
+        this.pendingApply.delete(action.sessionId);
+        await session.dispose();
+      }
+      const { deletePiSessionFiles } = await import('../lib/pi-session-history');
+      const deleted = await deletePiSessionFiles(action.sessionId, action.cwd);
+      console.log(`[orcd:${action.sessionId.slice(0, 8)}] deleted ${deleted.length} session file(s)`);
+      this.send(client, { type: 'ok', requestId: action.requestId });
+    } catch (err) {
+      console.error(`[orcd:${action.sessionId.slice(0, 8)}] delete_session failed:`, err);
+      this.send(client, {
+        type: 'error',
+        sessionId: action.sessionId,
+        requestId: action.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
   }
 
   private handleCompact(client: ClientState, action: OrcdAction & { action: 'compact' }): void {

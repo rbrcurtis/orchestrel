@@ -1,3 +1,4 @@
+import { existsSync } from 'fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -216,6 +217,53 @@ describe('OrcdServer session lifecycle', () => {
 
     expect(server.store.get(session.id)).toBeUndefined();
     expect(disposeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('disposes the resident session and deletes its JSONL on delete_session', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'orcd-delete-session-'));
+    const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
+    try {
+      const cwd = join(root, 'repo');
+      await mkdir(cwd);
+      const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+      const manager = SessionManager.create(cwd, undefined, { id: 'delete-session-file' });
+      manager.appendMessage({ role: 'user', content: 'hello', timestamp: 1 });
+      const file = manager.getSessionFile();
+      if (!file) throw new Error('expected session file');
+      expect(existsSync(file)).toBe(true);
+
+      const server = createServer();
+      const client = createClient();
+      const session = new OrcdSession({
+        cwd,
+        model: 'test-model',
+        provider: 'test',
+        sessionId: 'delete-session-file',
+      });
+      server.store.add(session);
+      const disposeSpy = vi.spyOn(session, 'dispose').mockResolvedValue();
+
+      server['handleAction'](client as never, {
+        action: 'delete_session',
+        sessionId: session.id,
+        cwd,
+        requestId: 'delete-1',
+      });
+
+      await vi.waitFor(() => expect(client.socket.write).toHaveBeenCalled());
+      expect(server.store.get(session.id)).toBeUndefined();
+      expect(disposeSpy).toHaveBeenCalledTimes(1);
+      expect(existsSync(file)).toBe(false);
+      expect(JSON.parse(client.socket.write.mock.calls[0]?.[0] as string)).toEqual({
+        type: 'ok',
+        requestId: 'delete-1',
+      });
+    } finally {
+      if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 

@@ -448,6 +448,13 @@ export class OrcdClient {
     this.cardSessions.delete(sessionId);
   }
 
+  async deleteSession(sessionId: string, cwd: string): Promise<void> {
+    const msg = await this.request({ action: 'delete_session', sessionId, cwd } as OrcdAction);
+    if (msg.type !== 'ok') throw new Error('expected ok reply');
+    this.activeSessions.delete(sessionId);
+    this.cardSessions.delete(sessionId);
+  }
+
   /**
    * Subscribe to a session's events.
    */

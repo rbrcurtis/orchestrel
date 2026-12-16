@@ -4,6 +4,7 @@ import { Card } from '../models/Card';
 import { DEFAULT_SENTINEL } from '../../shared/ws-protocol';
 import type { Column } from '../../shared/ws-protocol';
 import { Project } from '../models/Project';
+import { deletePiSessionFiles } from '../../lib/pi-session-history';
 import {
   contextWindowFor,
   defaultProviderFor,
@@ -11,7 +12,7 @@ import {
   defaultThinkingFor,
   modelDefaultsFor,
 } from '../config/capabilities';
-import { slugify } from '../../shared/worktree';
+import { resolveWorkDir, slugify } from '../../shared/worktree';
 
 export interface PageResult {
   cards: Card[];
@@ -271,7 +272,19 @@ class CardService {
     const client = initState.getClientByNode(card.nodeName);
     if (card.sessionId) {
       console.log(`[session:${id}] closing: card deleted`);
-      client?.close(card.sessionId);
+      const project = card.projectId != null ? await Project.findOneBy({ id: card.projectId }) : null;
+      const cwd = card.sessionCwd ?? (project ? resolveWorkDir(card.worktreeBranch, project.path) : null);
+      if (cwd == null) {
+        console.warn(`[session:${id}] card deleted but session cwd is unknown; session file not deleted`);
+      } else if (client?.isConnected()) {
+        await client.deleteSession(card.sessionId, cwd);
+      } else if (card.nodeName === 'local') {
+        await deletePiSessionFiles(card.sessionId, cwd);
+      } else {
+        console.warn(
+          `[session:${id}] card deleted but node ${card.nodeName} is unavailable; session file not deleted`,
+        );
+      }
     }
     await card.remove();
   }

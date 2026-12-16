@@ -126,6 +126,13 @@ export interface CloseAction {
   requestId?: string;
 }
 
+export interface DeleteSessionAction {
+  action: 'delete_session';
+  sessionId: string;
+  cwd: string;
+  requestId?: string;
+}
+
 export interface CompactAction {
   action: 'compact';
   sessionId: string;
@@ -242,6 +249,7 @@ export type OrcdAction =
   | ListAction
   | CancelAction
   | CloseAction
+  | DeleteSessionAction
   | CompactAction
   | HelloAction
   | CapabilitiesAction
