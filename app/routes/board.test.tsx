@@ -458,7 +458,7 @@ describe('ferris wheel prompt focus', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('mobile: wheel button freezes the hotseat card and closing leaves the wheel off', async () => {
+  it('mobile: starts with the wheel off, activates it with the icon, and closes deactivated', async () => {
     mockViewport(false);
     const { store } = renderBoard();
 
@@ -468,14 +468,15 @@ describe('ferris wheel prompt focus', () => {
 
     const overlay = () => document.querySelector('.z-40');
     const button = await screen.findByTitle('Ferris wheel');
-    expect(overlay()).toBeNull();
-    expect(button.getAttribute('aria-pressed')).toBe('true');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
+    expect(button.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(button);
     await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
     expect(button.getAttribute('aria-pressed')).toBe('false');
-    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
+    expect(store.board.wheelActive).toBe(true);
 
+    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
     act(() => {
       store.cards.hydrate(
         [
@@ -485,19 +486,17 @@ describe('ferris wheel prompt focus', () => {
         true,
       );
     });
-    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
-
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await waitFor(() => expect(overlay()).toBeNull());
-    expect(button.getAttribute('aria-pressed')).toBe('false');
-
-    fireEvent.click(button);
-    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
-    fireEvent.click(button);
     await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+
+    const closeButton = overlay()?.querySelector('svg.lucide-x')?.closest('button');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('close button not found');
+    fireEvent.click(closeButton);
+    await waitFor(() => expect(overlay()).toBeNull());
+    expect(store.board.wheelActive).toBe(false);
+    expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('mobile: closing a session card deactivates the wheel', async () => {
+  it('mobile: opening a specific card keeps the wheel off and stays on that card', async () => {
     mockViewport(false);
     const { store } = renderBoard();
 
@@ -507,53 +506,79 @@ describe('ferris wheel prompt focus', () => {
 
     const button = await screen.findByTitle('Ferris wheel');
     const overlay = () => document.querySelector('.z-40');
-    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
-
-    act(() => {
-      window.dispatchEvent(new CustomEvent('orchestrel:focus-card', { detail: { cardId: 1 } }));
-    });
-    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
-    expect(button.getAttribute('aria-pressed')).toBe('true');
-
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await waitFor(() => expect(overlay()).toBeNull());
-    expect(button.getAttribute('aria-pressed')).toBe('false');
-  });
-
-  it('mobile: clicking a card turns off the wheel icon and focuses that card', async () => {
-    mockViewport(false);
-    const { store } = renderBoard();
-
-    act(() => {
-      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
-    });
-
-    const button = await screen.findByTitle('Ferris wheel');
-    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
 
     act(() => {
       window.dispatchEvent(new CustomEvent('orchestrel:focus-card', { detail: { cardId: 2 } }));
     });
-
-    await waitFor(() => expect(document.querySelector('.z-40')?.textContent).toContain('Card 2'));
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+    expect(store.board.wheelActive).toBe(false);
     expect(button.getAttribute('aria-pressed')).toBe('false');
+
+    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
+    const textarea = overlay()?.querySelector('textarea');
+    if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('prompt textarea not found');
+    fireEvent.change(textarea, { target: { value: 'go' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    act(() => {
+      store.cards.hydrate(
+        [
+          reviewCard(1, '2026-04-24T00:00:00.000Z'),
+          { ...reviewCard(2, '2026-04-25T00:00:00.000Z'), column: 'running' },
+        ],
+        true,
+      );
+    });
+    await waitFor(() => expect(store.cards.getCard(2)?.column).toBe('running'));
+    expect(overlay()?.textContent).toContain('Card 2');
+    expect(overlay()?.textContent).not.toContain('Card 1');
+    expect(store.board.wheelActive).toBe(false);
+
+    const closeButton = overlay()?.querySelector('svg.lucide-x')?.closest('button');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('close button not found');
+    fireEvent.click(closeButton);
+    await waitFor(() => expect(overlay()).toBeNull());
+    expect(store.board.wheelActive).toBe(false);
   });
 
-  it('mobile: closing the overlay exits the wheel instead of reopening', async () => {
+  it('mobile: sending a prompt with the wheel active advances to the next card', async () => {
     mockViewport(false);
     const { store } = renderBoard();
 
     act(() => {
-      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
     });
 
-    const button = await screen.findByTitle('Ferris wheel');
-    fireEvent.click(button);
     const overlay = () => document.querySelector('.z-40');
-    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    const button = await screen.findByTitle('Ferris wheel');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
 
-    fireEvent.keyDown(document.body, { key: 'Escape' });
-    await waitFor(() => expect(overlay()).toBeNull());
+    fireEvent.click(button);
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    if (document.activeElement instanceof HTMLElement) fireEvent.blur(document.activeElement);
+
+    const textarea = overlay()?.querySelector('textarea');
+    if (!(textarea instanceof HTMLTextAreaElement)) throw new Error('prompt textarea not found');
+    fireEvent.change(textarea, { target: { value: 'go' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'running' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+    });
+    await waitFor(() => expect(store.cards.getCard(1)?.column).toBe('running'));
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+    expect(store.board.wheelActive).toBe(true);
     expect(button.getAttribute('aria-pressed')).toBe('false');
+
+    const closeButton = overlay()?.querySelector('svg.lucide-x')?.closest('button');
+    if (!(closeButton instanceof HTMLElement)) throw new Error('close button not found');
+    fireEvent.click(closeButton);
+    await waitFor(() => expect(overlay()).toBeNull());
+    expect(store.board.wheelActive).toBe(false);
   });
 });

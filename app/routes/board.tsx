@@ -33,7 +33,9 @@ const NAV_ITEMS = [
 const MIN_COLUMN_WIDTH = 350;
 
 function useIsDesktop() {
-  const [isDesktop, setIsDesktop] = useState(false);
+  const [isDesktop, setIsDesktop] = useState(
+    () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches,
+  );
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1024px)');
     setIsDesktop(mq.matches);
@@ -117,15 +119,22 @@ const BoardLayout = observer(function BoardLayout() {
 
   const [mobileCardId, setMobileCardId] = useState<number | null>(null);
   const [mobileFlash, setMobileFlash] = useState(false);
+  const [mobileWheelOn, setMobileWheelOn] = useState(false);
 
   useEffect(() => {
-    if (!wheelActive || mobileCardId == null) return;
+    if (isDesktop || !mobileWheelOn) return;
     if (hotseatCardId == null) {
+      setMobileWheelOn(false);
       setMobileCardId(null);
       return;
     }
     setMobileCardId(hotseatCardId);
-  }, [wheelActive, mobileCardId, hotseatCardId]);
+  }, [isDesktop, mobileWheelOn, hotseatCardId]);
+
+  useEffect(() => {
+    if (isDesktop || mobileWheelOn || mobileCardId != null) return;
+    if (boardStore.wheelActive) boardStore.toggleWheel();
+  }, [isDesktop, mobileWheelOn, mobileCardId, boardStore, wheelActive, hotseatCardId]);
 
   useEffect(() => {
     const handler = (e: Event) => {
@@ -195,29 +204,36 @@ const BoardLayout = observer(function BoardLayout() {
 
   function closeMobileOverlay() {
     if (mobileCardId == null) return;
-    setMobileCardId(null);
     if (boardStore.wheelActive) boardStore.toggleWheel();
+    setMobileWheelOn(false);
+    setMobileCardId(null);
   }
 
   function toggleWheel() {
-    const wasActive = boardStore.wheelActive;
-    const focusedId = boardStore.hotseatCardId;
-    boardStore.toggleWheel();
     if (!isDesktop) {
-      if (wasActive && focusedId != null) setMobileCardId(focusedId);
-      else if (!wasActive) setMobileCardId(null);
+      if (!boardStore.wheelActive) boardStore.releaseHotseat();
+      const cardId = boardStore.hotseatCardId;
+      if (cardId == null) return;
+      setMobileWheelOn(true);
+      setMobileCardId(cardId);
+      return;
     }
+    boardStore.toggleWheel();
   }
 
   function selectCard(id: number | null, opts?: { focusPrompt?: boolean }) {
     setNewCardColumn(null);
     if (!isDesktop) {
+      setMobileWheelOn(false);
       if (id != null && mobileCardId === id) {
         setMobileFlash(true);
         return;
       }
       setMobileCardId(id);
-      if (id != null) boardStore.selectCard(id);
+      if (id != null) {
+        boardStore.selectCard(id);
+        if (boardStore.wheelActive) boardStore.toggleWheel();
+      }
       return;
     }
     if (id === null) return;
@@ -229,7 +245,7 @@ const BoardLayout = observer(function BoardLayout() {
   }
 
   function startNewCard(column: string) {
-    if (!isDesktop) setMobileCardId(null);
+    if (!isDesktop) closeMobileOverlay();
     setNewCardColumn(column);
   }
 
@@ -326,6 +342,7 @@ const BoardLayout = observer(function BoardLayout() {
   ]);
 
   const selectedCardId = columnSlots[0]?.type === 'manual' ? columnSlots[0].cardId : null;
+  const wheelButtonActive = isDesktop && wheelActive;
   const filterActive = projectFilterActive(projectFilter);
   const filterProjects = section === 'archive' ? projectStore.all : projectStore.active;
   const includeN = projectFilter.include.size;
@@ -445,12 +462,12 @@ const BoardLayout = observer(function BoardLayout() {
             variant="ghost"
             size="icon"
             className={`shrink-0 ${
-              wheelActive
+              wheelButtonActive
                 ? 'border border-primary/35 bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary'
                 : 'text-muted-foreground'
             }`}
             onClick={toggleWheel}
-            aria-pressed={wheelActive}
+            aria-pressed={wheelButtonActive}
             title="Ferris wheel"
           >
             <FerrisWheel className="size-5" />
@@ -554,7 +571,9 @@ const BoardLayout = observer(function BoardLayout() {
                 <CardDetail
                   cardId={mobileCardId}
                   onClose={closeMobileOverlay}
-                  onPromptSent={() => boardStore.releaseHotseat()}
+                  onPromptSent={() => {
+                    if (mobileWheelOn) boardStore.releaseHotseat();
+                  }}
                 />
               ) : null}
             </div>
