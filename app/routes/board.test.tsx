@@ -458,7 +458,7 @@ describe('ferris wheel prompt focus', () => {
     expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('mobile: wheel button freezes the hotseat card and closing resumes the wheel', async () => {
+  it('mobile: wheel button freezes the hotseat card and closing leaves the wheel off', async () => {
     mockViewport(false);
     const { store } = renderBoard();
 
@@ -489,10 +489,35 @@ describe('ferris wheel prompt focus', () => {
 
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(overlay()).toBeNull());
-    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+    expect(button.getAttribute('aria-pressed')).toBe('false');
 
     fireEvent.click(button);
+    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+    fireEvent.click(button);
     await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+  });
+
+  it('mobile: closing a session card deactivates the wheel', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
+    });
+
+    const button = await screen.findByTitle('Ferris wheel');
+    const overlay = () => document.querySelector('.z-40');
+    await waitFor(() => expect(button.getAttribute('aria-pressed')).toBe('true'));
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orchestrel:focus-card', { detail: { cardId: 1 } }));
+    });
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    await waitFor(() => expect(overlay()).toBeNull());
+    expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('mobile: clicking a card turns off the wheel icon and focuses that card', async () => {
@@ -522,11 +547,13 @@ describe('ferris wheel prompt focus', () => {
       store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
     });
 
-    fireEvent.click(await screen.findByTitle('Ferris wheel'));
+    const button = await screen.findByTitle('Ferris wheel');
+    fireEvent.click(button);
     const overlay = () => document.querySelector('.z-40');
     await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
 
     fireEvent.keyDown(document.body, { key: 'Escape' });
     await waitFor(() => expect(overlay()).toBeNull());
+    expect(button.getAttribute('aria-pressed')).toBe('false');
   });
 });

@@ -194,8 +194,9 @@ const BoardLayout = observer(function BoardLayout() {
   });
 
   function closeMobileOverlay() {
+    if (mobileCardId == null) return;
     setMobileCardId(null);
-    if (!boardStore.wheelActive) boardStore.releaseHotseat();
+    if (boardStore.wheelActive) boardStore.toggleWheel();
   }
 
   function toggleWheel() {
