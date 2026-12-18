@@ -5,7 +5,8 @@ import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ToolUseBlock } from './ToolUseBlock';
 import { BashToolBlock } from './BashToolBlock';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '~/components/ui/collapsible';
+import { ExpandableBlock } from './ExpandableBlock';
+import { Collapsible, CollapsibleTrigger } from '~/components/ui/collapsible';
 import { ScrollArea, ScrollBar } from '~/components/ui/scroll-area';
 import type { ConversationEntry, ContentBlock, TurnResult } from '~/lib/message-accumulator';
 import { copyText } from '~/lib/utils';
@@ -183,25 +184,18 @@ function CopyableRow({ children, copyText }: { children: React.ReactNode; copyTe
   );
 }
 
-function ThinkingBlock({ thinking }: { thinking: string }) {
-  const [expanded, setExpanded] = useState(false);
-
+const ThinkingBlock = observer(function ThinkingBlock({ block }: { block: ContentBlock }) {
   return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setExpanded}
+    <ExpandableBlock
+      block={block}
       className="rounded border border-border overflow-hidden my-1 min-w-0 max-w-full"
+      triggerClassName="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-medium bg-muted hover:bg-hover transition-colors min-w-0"
+      header={<span className="text-muted-foreground">Thinking...</span>}
     >
-      <CollapsibleTrigger className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-medium bg-muted hover:bg-hover transition-colors min-w-0">
-        {expanded ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
-        <span className="text-muted-foreground">Thinking...</span>
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <div className="p-2 text-xs text-muted-foreground whitespace-pre-wrap break-words min-w-0">{thinking}</div>
-      </CollapsibleContent>
-    </Collapsible>
+      <div className="p-2 text-xs text-muted-foreground whitespace-pre-wrap break-words min-w-0">{block.content}</div>
+    </ExpandableBlock>
   );
-}
+});
 
 type Props = {
   entry: ConversationEntry;
@@ -277,7 +271,7 @@ function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentCo
         if (block.type === 'thinking') {
           return (
             <div key={i} className="py-1 min-w-0 overflow-hidden">
-              <ThinkingBlock thinking={block.content} />
+              <ThinkingBlock block={block} />
             </div>
           );
         }
@@ -292,22 +286,15 @@ function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentCo
           }
           const name = block.name ?? '';
           if (name === 'Bash' || name === 'bash') {
-            const command = typeof input['command'] === 'string' ? input['command'] : '';
-            const description = typeof input['description'] === 'string' ? input['description'] : undefined;
             return (
               <div key={i} className="py-1 min-w-0 overflow-hidden">
-                <BashToolBlock
-                  command={command}
-                  description={description}
-                  output={block.output}
-                  isRunning={!block.complete && !block.output}
-                />
+                <BashToolBlock block={block} input={input} isRunning={!block.complete && !block.output} />
               </div>
             );
           }
           return (
             <div key={i} className="py-1 min-w-0 overflow-hidden">
-              <ToolUseBlock name={name} input={input} output={block.output} />
+              <ToolUseBlock block={block} input={input} />
             </div>
           );
         }

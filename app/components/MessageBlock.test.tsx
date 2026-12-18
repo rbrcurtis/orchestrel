@@ -114,6 +114,21 @@ describe('MessageBlock timestamp formatting', () => {
   });
 });
 
+describe('MessageBlock thinking blocks', () => {
+  it('stores open state on the thinking block record', () => {
+    const block = new ContentBlock({ type: 'thinking', content: 'Reasoning text', complete: true });
+    const { rerender } = render(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
+
+    expect(screen.queryByText('Reasoning text')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(block.isOpen).toBe(true);
+    expect(screen.getByText('Reasoning text')).toBeTruthy();
+
+    rerender(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
+    expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
+  });
+});
+
 describe('MessageBlock user prompt rendering', () => {
   it('renders slash commands as plain user text', () => {
     const html = renderEntry({ kind: 'user', content: '/ask hello' });
@@ -168,11 +183,9 @@ describe('MessageBlock code block rendering', () => {
   it('renders a fenced code block without a language as a non-wrapping block, preserving newlines', () => {
     const html = renderCode('```\n┌──────┐\n│ node │ ──► server\n└──────┘\n```');
 
-    // Block, not inline: rendered inside a <pre> with no-wrap whitespace
     expect(html).toContain('<pre');
     expect(html).toContain('whitespace-pre');
     expect(html).not.toContain('whitespace-pre-wrap');
-    // Newlines / alignment preserved
     expect(html).toContain('┌──────┐');
     expect(html).toContain('└──────┘');
   });
@@ -181,7 +194,6 @@ describe('MessageBlock code block rendering', () => {
     const withLang = renderCode('```ts\nconst x = 1;\n```');
     const withoutLang = renderCode('```\nconst x = 1;\n```');
 
-    // Both go through the same `pre` path: non-wrapping block, same wrapper markup
     for (const html of [withLang, withoutLang]) {
       expect(html).toContain('<pre');
       expect(html).toContain('whitespace-pre');
@@ -192,26 +204,38 @@ describe('MessageBlock code block rendering', () => {
 });
 
 describe('MessageBlock tool rendering', () => {
-  it('collapses Bash cells to the first command line by default', () => {
-    render(
-      <MessageBlock
-        entry={{
-          kind: 'blocks',
-          blocks: [
-            new ContentBlock({
-              type: 'tool_use',
-              content: 'Bash',
-              id: 'call_bash',
-              name: 'Bash',
-              input: JSON.stringify({ command: 'echo first\necho second' }),
-              output: 'first\nsecond',
-              complete: true,
-            }),
-          ],
-        }}
-        index={0}
-      />,
-    );
+  it('stores open state on tool use block records', () => {
+    const block = new ContentBlock({
+      type: 'tool_use',
+      content: 'Read',
+      id: 'call_read',
+      name: 'Read',
+      input: JSON.stringify({ file_path: '/repo/src/app.ts' }),
+      output: 'file contents',
+      complete: true,
+    });
+    const { rerender } = render(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
+
+    expect(block.isOpen).toBe(false);
+    fireEvent.click(screen.getByRole('button', { expanded: false }));
+    expect(block.isOpen).toBe(true);
+    expect(screen.getByText('file contents')).toBeTruthy();
+
+    rerender(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
+    expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
+  });
+
+  it('collapses Bash cells to the first command line by default and stores open state', () => {
+    const block = new ContentBlock({
+      type: 'tool_use',
+      content: 'Bash',
+      id: 'call_bash',
+      name: 'Bash',
+      input: JSON.stringify({ command: 'echo first\necho second' }),
+      output: 'first\nsecond',
+      complete: true,
+    });
+    const { rerender } = render(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
 
     expect(screen.getByText('echo first')).toBeTruthy();
     expect(screen.queryByText('echo second')).toBeNull();
@@ -219,8 +243,12 @@ describe('MessageBlock tool rendering', () => {
 
     fireEvent.click(screen.getByRole('button'));
 
+    expect(block.isOpen).toBe(true);
     expect(screen.getByText((_, el) => el?.textContent === 'echo first\necho second')).toBeTruthy();
     expect(screen.getByText((_, el) => el?.textContent === 'first\nsecond')).toBeTruthy();
+
+    rerender(<MessageBlock entry={{ kind: 'blocks', blocks: [block] }} index={0} />);
+    expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
   });
 
   it('renders tool input and output with matching text style in a 400px scroll area', () => {

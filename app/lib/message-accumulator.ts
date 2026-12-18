@@ -6,7 +6,6 @@ import type {
   SdkTaskProgress,
   SdkTaskNotification,
   HistoryMessage,
-  HistoryAssistantContentBlock,
 } from './sdk-types';
 
 export class ContentBlock {
@@ -17,6 +16,7 @@ export class ContentBlock {
   input?: string;
   output?: string;
   complete: boolean;
+  isOpen = false;
 
   constructor(init: {
     type: 'text' | 'thinking' | 'tool_use';
@@ -106,14 +106,21 @@ export class MessageAccumulator {
   private historyPendingResultTimestamp?: number;
   private historyTurnCount = 0;
   private toolBlocks = new Map<string, ContentBlock>();
+  private renderedBlocks = new Map<string, ContentBlock>();
+  private staleRenderedBlocks = new Map<string, ContentBlock>();
 
   constructor() {
-    makeAutoObservable<this, 'historyPendingResultTimestamp' | 'historyTurnCount' | 'toolBlocks'>(this, {
+    makeAutoObservable<
+      this,
+      'historyPendingResultTimestamp' | 'historyTurnCount' | 'toolBlocks' | 'renderedBlocks' | 'staleRenderedBlocks'
+    >(this, {
       conversation: observable.shallow,
       subagents: observable,
       historyPendingResultTimestamp: false,
       historyTurnCount: false,
       toolBlocks: false,
+      renderedBlocks: false,
+      staleRenderedBlocks: false,
     });
   }
 
@@ -192,32 +199,30 @@ export class MessageAccumulator {
       }
       case 'assistant': {
         const assistantTimestamp = normalizeTimestamp(msg.timestamp);
-        const blocks: ContentBlock[] = msg.message.content
-          .filter((b: HistoryAssistantContentBlock) => {
-            if (b.type === 'tool_use') {
-              const inp = b.input as Record<string, unknown> | undefined;
-              if (!inp || Object.keys(inp).length === 0) return false;
-            }
-            return true;
-          })
-          .map((b: HistoryAssistantContentBlock) => {
-            if (b.type === 'tool_use') {
-              const block = new ContentBlock({
-                type: 'tool_use',
-                content: b.name ?? '',
-                id: b.id,
-                name: b.name,
-                input: b.input !== undefined ? JSON.stringify(b.input) : '',
-                complete: true,
-              });
-              if (block.id) this.toolBlocks.set(block.id, block);
-              return block;
-            }
-            if (b.type === 'thinking') {
-              return new ContentBlock({ type: 'thinking', content: b.thinking ?? '', complete: true });
-            }
-            return new ContentBlock({ type: 'text', content: b.text ?? '', complete: true });
-          });
+        const blocks: ContentBlock[] = [];
+        for (const [index, b] of msg.message.content.entries()) {
+          if (b.type === 'tool_use') {
+            const inp = b.input as Record<string, unknown> | undefined;
+            if (!inp || Object.keys(inp).length === 0) continue;
+          }
+          const key = `${msg.uuid}:${index}`;
+          const block =
+            this.renderedBlocks.get(key) ??
+            this.staleRenderedBlocks.get(key) ??
+            new ContentBlock({ type: b.type, content: '', complete: true });
+          this.staleRenderedBlocks.delete(key);
+          this.renderedBlocks.set(key, block);
+          block.type = b.type;
+          block.content =
+            b.type === 'tool_use' ? (b.name ?? '') : b.type === 'thinking' ? (b.thinking ?? '') : (b.text ?? '');
+          block.id = b.type === 'tool_use' ? b.id : undefined;
+          block.name = b.type === 'tool_use' ? b.name : undefined;
+          block.input = b.type === 'tool_use' && b.input !== undefined ? JSON.stringify(b.input) : undefined;
+          block.output = undefined;
+          block.complete = true;
+          if (block.type === 'tool_use' && block.id) this.toolBlocks.set(block.id, block);
+          blocks.push(block);
+        }
         if (blocks.length > 0) {
           this.backfillHistoryInitModel(msg.message.model);
           this.conversation.push({ kind: 'blocks', blocks, model: msg.message.model, timestamp: assistantTimestamp });
@@ -343,6 +348,8 @@ export class MessageAccumulator {
     this.clearSubagents();
     this.historyPendingResultTimestamp = undefined;
     this.historyTurnCount = 0;
+    this.staleRenderedBlocks = this.renderedBlocks;
+    this.renderedBlocks = new Map();
   }
 
   appendEntries(entries: ConversationEntry[]): void {

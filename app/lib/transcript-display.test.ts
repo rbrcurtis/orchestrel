@@ -33,6 +33,64 @@ function assistantHistory(id: string, text: string, sequence?: number): HistoryM
   } as HistoryMessage;
 }
 
+function thinkingAssistantHistory(id: string, thinking: string, text: string): HistoryMessage {
+  return {
+    type: 'assistant',
+    uuid: id,
+    sequence: 0,
+    session_id: 'sess-1',
+    parent_tool_use_id: null,
+    timestamp: 2,
+    message: {
+      role: 'assistant',
+      model: 'm',
+      content: [
+        { type: 'thinking', thinking },
+        { type: 'text', text },
+      ],
+    },
+  } as HistoryMessage;
+}
+
+function toolAssistantHistory(id: string, name: string, input: Record<string, unknown>): HistoryMessage {
+  return {
+    type: 'assistant',
+    uuid: id,
+    sequence: 0,
+    session_id: 'sess-1',
+    parent_tool_use_id: null,
+    timestamp: 2,
+    message: {
+      role: 'assistant',
+      model: 'm',
+      content: [{ type: 'tool_use', id: 'call_1', name, input }],
+    },
+  } as HistoryMessage;
+}
+
+function streamingThinkingState(text: string): TranscriptState {
+  return {
+    baseline: [],
+    baselineThrough: 0,
+    events: [],
+    overlay: [
+      {
+        lifecycleId: 'life-1',
+        startSequence: 0,
+        message: {
+          role: 'assistant',
+          model: 'test-model',
+          content: [
+            { type: 'thinking', thinking: 'plan' },
+            { type: 'text', text },
+          ],
+        } as unknown as AgentMessage,
+        toolInput: {},
+      },
+    ],
+  };
+}
+
 function liveState(entryIds: string[]): TranscriptState {
   return {
     baseline: entryIds.map((entryId, index) => ({
@@ -171,6 +229,66 @@ describe('renderTranscriptWindow', () => {
     expect(first).toBe(2);
     expect(accumulator.conversation).toHaveLength(2);
     expect(userRows(accumulator)).toEqual(['one']);
+  });
+
+  it('keeps an open thinking block across a full repaint', () => {
+    const accumulator = new MessageAccumulator();
+    renderTranscriptWindow(accumulator, [thinkingAssistantHistory('a:0', 'first thought', 'reply')], undefined);
+    const blocks = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const thinking = blocks?.kind === 'blocks' ? blocks.blocks.find((block) => block.type === 'thinking') : undefined;
+    if (!thinking) throw new Error('expected thinking block');
+    thinking.isOpen = true;
+
+    renderTranscriptWindow(accumulator, [thinkingAssistantHistory('a:0', 'updated thought', 'reply')], undefined);
+
+    const repaintedEntry = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const repainted =
+      repaintedEntry?.kind === 'blocks'
+        ? repaintedEntry.blocks.find((block) => block.type === 'thinking')
+        : undefined;
+    expect(repainted).toBe(thinking);
+    expect(repainted?.content).toBe('updated thought');
+    expect(repainted?.isOpen).toBe(true);
+  });
+
+  it('keeps an open thinking block when streaming text arrives', () => {
+    const accumulator = new MessageAccumulator();
+    renderTranscriptWindow(accumulator, [], streamingThinkingState('first'));
+    const blocks = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const thinking = blocks?.kind === 'blocks' ? blocks.blocks.find((block) => block.type === 'thinking') : undefined;
+    if (!thinking) throw new Error('expected thinking block');
+    thinking.isOpen = true;
+
+    accumulator.trimTo(0);
+    appendLiveWindow(accumulator, streamingThinkingState('first and more'));
+
+    const repaintedEntry = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const repainted =
+      repaintedEntry?.kind === 'blocks'
+        ? repaintedEntry.blocks.find((block) => block.type === 'thinking')
+        : undefined;
+    expect(repainted).toBe(thinking);
+    expect(repainted?.isOpen).toBe(true);
+  });
+
+  it('keeps an open tool block across a full repaint', () => {
+    const accumulator = new MessageAccumulator();
+    renderTranscriptWindow(accumulator, [toolAssistantHistory('a:0', 'Read', { file_path: '/repo/a.ts' })], undefined);
+    const blocks = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const tool = blocks?.kind === 'blocks' ? blocks.blocks.find((block) => block.type === 'tool_use') : undefined;
+    if (!tool) throw new Error('expected tool block');
+    tool.isOpen = true;
+
+    renderTranscriptWindow(accumulator, [toolAssistantHistory('a:0', 'Read', { file_path: '/repo/b.ts' })], undefined);
+
+    const repaintedEntry = accumulator.conversation.find((entry) => entry.kind === 'blocks');
+    const repainted =
+      repaintedEntry?.kind === 'blocks'
+        ? repaintedEntry.blocks.find((block) => block.type === 'tool_use')
+        : undefined;
+    expect(repainted).toBe(tool);
+    expect(repainted?.input).toBe(JSON.stringify({ file_path: '/repo/b.ts' }));
+    expect(repainted?.isOpen).toBe(true);
   });
 
   it('flushes the open turn only when the overlay drains', () => {

@@ -1,13 +1,12 @@
-import { useState } from 'react';
-import { ChevronRight, ChevronDown } from 'lucide-react';
-import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '~/components/ui/collapsible';
+import { observer } from 'mobx-react-lite';
 import { Badge } from '~/components/ui/badge';
 import { ScrollArea } from '~/components/ui/scroll-area';
+import type { ContentBlock } from '~/lib/message-accumulator';
+import { ExpandableBlock } from './ExpandableBlock';
 
 type Props = {
-  name: string;
+  block: ContentBlock;
   input: Record<string, unknown>;
-  output?: string;
 };
 
 const toolVariants: Record<string, 'default' | 'secondary' | 'outline' | 'destructive'> = {
@@ -19,48 +18,47 @@ const toolVariants: Record<string, 'default' | 'secondary' | 'outline' | 'destru
   Glob: 'outline',
 };
 
-export function ToolUseBlock({ name, input, output }: Props) {
-  const [expanded, setExpanded] = useState(false);
+export const ToolUseBlock = observer(function ToolUseBlock({ block, input }: Props) {
+  const name = block.name ?? '';
   const variant = toolVariants[name] ?? 'secondary';
 
   return (
-    <Collapsible
-      open={expanded}
-      onOpenChange={setExpanded}
+    <ExpandableBlock
+      block={block}
       className="rounded border border-border overflow-hidden my-1 min-w-0 max-w-full"
+      triggerClassName="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-medium bg-muted hover:bg-hover transition-colors min-w-0"
+      header={
+        <>
+          <Badge variant={variant} className="text-xs font-mono shrink-0">
+            {name}
+          </Badge>
+          {!block.isOpen && (
+            <span className="text-[11px] font-mono text-muted-foreground truncate min-w-0">
+              {summarizeInput(name, input)}
+            </span>
+          )}
+        </>
+      }
     >
-      <CollapsibleTrigger className="w-full flex items-center gap-2 px-3 py-1.5 text-left text-xs font-medium bg-muted hover:bg-hover transition-colors min-w-0">
-        {expanded ? <ChevronDown className="size-3 shrink-0" /> : <ChevronRight className="size-3 shrink-0" />}
-        <Badge variant={variant} className="text-xs font-mono shrink-0">
-          {name}
-        </Badge>
-        {!expanded && (
-          <span className="text-[11px] font-mono text-muted-foreground truncate min-w-0">
-            {summarizeInput(name, input)}
-          </span>
-        )}
-      </CollapsibleTrigger>
-      <CollapsibleContent>
-        <ScrollArea className="bg-muted" viewportClassName="max-h-[400px]">
-          <div className="p-2 space-y-2 min-w-0">
-            <div className="min-w-0">
-              <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Input</div>
-              <pre className="text-xs font-mono whitespace-pre-wrap break-all text-foreground min-w-0">
-                {formatInput(input)}
-              </pre>
-            </div>
-            {output != null && (
-              <div className="min-w-0">
-                <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Output</div>
-                <pre className="text-xs font-mono whitespace-pre-wrap break-all text-foreground min-w-0">{output}</pre>
-              </div>
-            )}
+      <ScrollArea className="bg-muted" viewportClassName="max-h-[400px]">
+        <div className="p-2 space-y-2 min-w-0">
+          <div className="min-w-0">
+            <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Input</div>
+            <pre className="text-xs font-mono whitespace-pre-wrap break-all text-foreground min-w-0">
+              {formatInput(input)}
+            </pre>
           </div>
-        </ScrollArea>
-      </CollapsibleContent>
-    </Collapsible>
+          {block.output != null && (
+            <div className="min-w-0">
+              <div className="text-[10px] uppercase tracking-wide text-muted-foreground mb-1">Output</div>
+              <pre className="text-xs font-mono whitespace-pre-wrap break-all text-foreground min-w-0">{block.output}</pre>
+            </div>
+          )}
+        </div>
+      </ScrollArea>
+    </ExpandableBlock>
   );
-}
+});
 
 function summarizeInput(name: string, input: Record<string, unknown>): string {
   const str = (k: string) => (typeof input[k] === 'string' ? (input[k] as string) : '');
@@ -83,7 +81,6 @@ function summarizeInput(name: string, input: Record<string, unknown>): string {
     case 'Agent':
       return str('description');
     default: {
-      // Fall back to first string value
       const first = Object.values(input).find((v) => typeof v === 'string') as string | undefined;
       return first ? (first.length > 60 ? first.slice(0, 57) + '...' : first) : '';
     }
@@ -97,7 +94,6 @@ function shortPath(p: string): string {
 }
 
 function formatInput(input: Record<string, unknown>): string {
-  // For simple single-field inputs like { command: "ls" }, just show the value
   const keys = Object.keys(input);
   if (keys.length === 1 && typeof input[keys[0]] === 'string') {
     return input[keys[0]] as string;
