@@ -163,12 +163,14 @@ const BoardLayout = observer(function BoardLayout() {
   useEffect(() => {
     const onSlept = (e: Event) => {
       const cardId = (e as CustomEvent<{ cardId: number }>).detail.cardId;
+      const wheelWasActive = boardStore.wheelActive;
       for (let i = 0; i < columnSlots.length; i++) {
         if (displayedSlotCardId(columnSlots[i], i, resolvedCards) !== cardId) continue;
         if (i === 0) boardStore.releaseHotseat();
         else boardStore.closeSlot(i);
         break;
       }
+      if (!isDesktop && mobileCardId === cardId && !wheelWasActive) closeMobileOverlay();
       boardStore.setFocusedCardId(null);
     };
     window.addEventListener('orchestrel:card-slept', onSlept);
@@ -571,6 +573,11 @@ const BoardLayout = observer(function BoardLayout() {
                 <CardDetail
                   cardId={mobileCardId}
                   onClose={closeMobileOverlay}
+                  clearSlot={() => {
+                    boardStore.setFocusedCardId(null);
+                    if (boardStore.wheelActive) return;
+                    closeMobileOverlay();
+                  }}
                   onPromptSent={() => {
                     if (mobileWheelOn) boardStore.releaseHotseat();
                   }}

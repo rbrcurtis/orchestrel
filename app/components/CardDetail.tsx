@@ -436,25 +436,21 @@ export const CardDetail = observer(function CardDetail({
 
   const card = cardStore.getCard(cardId);
 
-  // Auto-close if the card is deleted or moved to archive while viewing
   const wasLoaded = useRef(false);
   const initialColumn = useRef(card?.column);
   const prevCardId = useRef(cardId);
   if (card) wasLoaded.current = true;
-  // Reset initialColumn during render (before effects) when the displayed card changes,
-  // so the auto-close guard doesn't fire on cards that were already archived when selected.
   if (cardId !== prevCardId.current) {
     prevCardId.current = cardId;
     initialColumn.current = card?.column;
   }
   useEffect(() => {
     if (!wasLoaded.current) return;
-    const dismiss = pinned && clearSlot ? clearSlot : onClose;
+    const dismiss = clearSlot ?? onClose;
     if (!card) {
       dismiss();
       return;
     }
-    // Only auto-close on archive transition, not if card was already archived when opened
     if (card.column === 'archive' && initialColumn.current !== 'archive') dismiss();
   }, [card, card?.column]);
 
@@ -481,7 +477,6 @@ export const CardDetail = observer(function CardDetail({
   const titleRef = useRef<HTMLInputElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
 
-  // Sync draft from card data — keyed on card.id only to initialize form + collapse state once per card
   useEffect(() => {
     if (!card) return;
     setDraft({
@@ -496,11 +491,9 @@ export const CardDetail = observer(function CardDetail({
       thinkingLevel: card.thinkingLevel,
       summarizeThreshold: card.summarizeThreshold ?? 0,
     });
-    // Auto-collapse when session exists
     setFormOpen(!card.sessionId && card.column !== 'running');
   }, [card?.id]);
 
-  // Auto-collapse when card moves to running with a brand-new session (no prior sessionId)
   useEffect(() => {
     if (!card) return;
     const prev = prevColumnRef.current;
@@ -510,8 +503,6 @@ export const CardDetail = observer(function CardDetail({
     }
   }, [card?.column, card?.sessionId]);
 
-  // Re-sync fields on update (but don't reset formOpen) — keyed on updatedAt to avoid resetting collapse state
-  // Skip description sync if the textarea is focused to prevent cursor jumps during autosave
   useEffect(() => {
     if (!card) return;
     const titleFocused = document.activeElement === titleRef.current;
@@ -530,7 +521,6 @@ export const CardDetail = observer(function CardDetail({
     }));
   }, [card?.updatedAt]);
 
-  // Auto-save: 250ms debounce for text fields only
   useEffect(() => {
     if (!card) return;
     if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -582,15 +572,12 @@ export const CardDetail = observer(function CardDetail({
     if (newColumn === card.column) return;
     await cardStore.updateCard({ id: card.id, column: newColumn as Column });
     if (newColumn === 'done' || newColumn === 'archive') {
-      // Pinned slots: just clear the card, let the resolver find the next one.
-      // Unpinned: full close (clears both slot and pin).
-      if (pinned && clearSlot) clearSlot();
+      if (clearSlot) clearSlot();
       else onClose();
     }
   }
 
   if (!card) {
-    // Store hydrated but card never found → invalid ID in URL
     if (cardStore.hydrated && !wasLoaded.current) {
       return (
         <div className="flex flex-col h-full items-center justify-center gap-2 text-muted-foreground px-6 text-center">
@@ -605,7 +592,6 @@ export const CardDetail = observer(function CardDetail({
         </div>
       );
     }
-    // Still loading or transitioning away after delete
     return null;
   }
 
@@ -623,7 +609,6 @@ export const CardDetail = observer(function CardDetail({
   return (
     <>
       <div className="flex flex-col h-full min-w-0 overflow-x-hidden">
-        {/* Header bar — draggable for column-to-column reorder */}
         <div
           className="flex items-center gap-2 px-4 py-3 border-b border-border shrink-0 cursor-grab active:cursor-grabbing"
           draggable={slotIndex != null}
@@ -700,7 +685,6 @@ export const CardDetail = observer(function CardDetail({
           </Button>
         </div>
 
-        {/* Collapsible form fields */}
         <Collapsible open={formOpen} onOpenChange={setFormOpen} className="shrink-0 border-b border-border">
           <CollapsibleTrigger className="flex items-center gap-1 px-4 py-2 text-xs font-medium text-muted-foreground hover:text-foreground w-full cursor-pointer">
             {formOpen ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
@@ -725,7 +709,6 @@ export const CardDetail = observer(function CardDetail({
           </CollapsibleContent>
         </Collapsible>
 
-        {/* Session view */}
         {showSession && (
           <SessionView
             cardId={card.id}
@@ -953,7 +936,6 @@ export const NewCardDetail = observer(function NewCardDetail({
 
   function handleKeyDown(e: React.KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return;
-    // Keep the board's global Escape handler from also firing.
     e.stopPropagation();
     onClose();
   }
@@ -1001,10 +983,8 @@ export const NewCardDetail = observer(function NewCardDetail({
             setSuggestingTitle(true);
             try {
               const title = await cardStore.suggestTitle(draft.description);
-              // Keep a title the user typed while the suggestion was in flight.
               setDraft((d) => (d.title.trim() ? d : { ...d, title: title?.trim() || DEFAULT_NEW_CARD_TITLE }));
             } catch {
-              // Title generation is best-effort; keep the card creatable.
               setDraft((d) => (d.title.trim() ? d : { ...d, title: DEFAULT_NEW_CARD_TITLE }));
             } finally {
               setSuggestingTitle(false);

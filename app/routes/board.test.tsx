@@ -541,6 +541,113 @@ describe('ferris wheel prompt focus', () => {
     expect(store.board.wheelActive).toBe(false);
   });
 
+  it('mobile: /sleep closes the session window when the wheel is off', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
+    });
+
+    const overlay = () => document.querySelector('.z-40');
+    await screen.findByTitle('Ferris wheel');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orchestrel:focus-card', { detail: { cardId: 2 } }));
+    });
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orchestrel:card-slept', { detail: { cardId: 2 } }));
+    });
+
+    await waitFor(() => expect(overlay()).toBeNull());
+    expect(store.board.wheelActive).toBe(false);
+  });
+
+  it('mobile: /sleep keeps the wheel engaged and advances to the next card', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
+    });
+
+    const overlay = () => document.querySelector('.z-40');
+    const button = await screen.findByTitle('Ferris wheel');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    expect(store.board.wheelActive).toBe(true);
+
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'ready' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+      window.dispatchEvent(new CustomEvent('orchestrel:card-slept', { detail: { cardId: 1 } }));
+    });
+
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+    expect(store.board.wheelActive).toBe(true);
+  });
+
+  it('mobile: archiving closes the session window when the wheel is off', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z')], true);
+    });
+
+    const overlay = () => document.querySelector('.z-40');
+    await screen.findByTitle('Ferris wheel');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
+
+    act(() => {
+      window.dispatchEvent(new CustomEvent('orchestrel:focus-card', { detail: { cardId: 1 } }));
+    });
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+
+    act(() => {
+      store.cards.hydrate([{ ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'archive' }], true);
+    });
+
+    await waitFor(() => expect(overlay()).toBeNull());
+  });
+
+  it('mobile: archiving keeps the wheel engaged and advances to the next card', async () => {
+    mockViewport(false);
+    const { store } = renderBoard();
+
+    act(() => {
+      store.cards.hydrate([reviewCard(1, '2026-04-24T00:00:00.000Z'), reviewCard(2, '2026-04-25T00:00:00.000Z')], true);
+    });
+
+    const overlay = () => document.querySelector('.z-40');
+    const button = await screen.findByTitle('Ferris wheel');
+    await waitFor(() => expect(store.board.wheelActive).toBe(false));
+    fireEvent.click(button);
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 1'));
+    expect(store.board.wheelActive).toBe(true);
+
+    act(() => {
+      store.cards.hydrate(
+        [
+          { ...reviewCard(1, '2026-04-24T00:00:00.000Z'), column: 'archive' },
+          reviewCard(2, '2026-04-25T00:00:00.000Z'),
+        ],
+        true,
+      );
+    });
+    await waitFor(() => expect(overlay()?.textContent).toContain('Card 2'));
+    expect(store.board.wheelActive).toBe(true);
+  });
+
   it('mobile: sending a prompt with the wheel active advances to the next card', async () => {
     mockViewport(false);
     const { store } = renderBoard();
