@@ -314,6 +314,54 @@ describe('SessionStore transcript paging', () => {
     expect(store.getSession(7)!.transcript.hasNewerHistory).toBe(false);
   });
 
+  it('loads the actual newest page when the cached anchor is more than one page behind', async () => {
+    const sessionId = 'sess-catchup';
+    const cacheScope = transcriptScope(sessionId);
+    const cached = historyPage({
+      sessionId,
+      revision: 'r2',
+      records: [historyRecord('id0:0', 'm0')],
+      before: 'id0:0',
+      after: 'id0:0',
+    });
+    await writeTranscriptPage(cacheScope, { anchor: 'latest', revision: 'r2', payload: cached }, null);
+    const all = Array.from({ length: 150 }, (_, index) => historyRecord(`id${index}:0`, `m${index}`));
+    const emit = vi.fn(async (event: string, data: { page?: { after?: string } }) => {
+      if (event !== 'session:history-page') return undefined;
+      if (data.page?.after) {
+        const records = all.slice(1, 101);
+        return historyPage({
+          sessionId,
+          revision: 'r2',
+          records,
+          before: records[0].id,
+          after: records.at(-1)!.id,
+          hasOlder: true,
+          hasNewer: true,
+        });
+      }
+      const records = all.slice(50);
+      return historyPage({
+        sessionId,
+        revision: 'r2',
+        records,
+        before: records[0].id,
+        after: records.at(-1)!.id,
+        hasOlder: true,
+      });
+    });
+    const store = new SessionStore();
+    useWs({ emit });
+    store.assignCacheScope(7, cacheScope);
+
+    await store.loadHistory(7, sessionId);
+
+    expect(userRows(store, 7)).toEqual(all.slice(50).map((_, index) => `m${index + 50}`));
+    expect(await readTranscriptPage(cacheScope, 'latest')).toMatchObject({
+      payload: { records: expect.arrayContaining([expect.objectContaining({ id: 'id149:0' })]) },
+    });
+  });
+
   it('keeps the loaded older pages when a refresh picks up a new tail', async () => {
     let newest = [
       { id: 'id3', sequence: 0, message: userHistory('id3', 'three') },

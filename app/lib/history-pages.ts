@@ -33,12 +33,17 @@ export async function loadNewestPage(
 ): Promise<TranscriptHistoryPage | undefined> {
   const cached = await readCachedPage(scope, 'latest');
   const usable = cached?.sessionId === sessionId ? cached : undefined;
-  const page = await requestPage(
-    cardId,
-    usable?.after ? { after: usable.after, prefix: usable.prefix, revision: usable.revision } : {},
-  );
+  const request: TranscriptHistoryRequest = usable?.after
+    ? { after: usable.after, prefix: usable.prefix, revision: usable.revision }
+    : {};
+  let page = await requestPage(cardId, request);
   if (!page || page.sessionId !== sessionId) return undefined;
-  const previous = usable && !page.reset ? usable : undefined;
+  let previous = usable && !page.reset ? usable : undefined;
+  if (request.after && page.hasNewer) {
+    page = await requestPage(cardId, {});
+    if (!page || page.sessionId !== sessionId) return undefined;
+    previous = undefined;
+  }
   const records = previous ? [...previous.records, ...page.records].slice(-TRANSCRIPT_PAGE_SIZE) : page.records;
   const merged: TranscriptHistoryPage = {
     ...page,
@@ -49,7 +54,7 @@ export async function loadNewestPage(
       ? previous.hasOlder || previous.records.length + page.records.length > TRANSCRIPT_PAGE_SIZE
       : page.hasOlder,
   };
-  if (scope && (!usable || cached?.revision !== merged.revision)) {
+  if (scope && (!usable || cached?.revision !== merged.revision || previous !== usable || page.records.length > 0)) {
     await writeTranscriptPage(
       scope,
       { anchor: 'latest', revision: merged.revision, payload: merged },
