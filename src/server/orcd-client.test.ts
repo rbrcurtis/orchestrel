@@ -134,8 +134,6 @@ describe('OrcdClient dispatch ordering', () => {
     const client = new OrcdClient({ host: '127.0.0.1', port: 0, token: 't', name: 'local' });
     const internals = client as unknown as { dispatch: (m: unknown) => void };
 
-    // Session was inactive (rehydrated for /compact). compact_started should
-    // make isActive() true so auto-start doesn't spawn a throwaway turn.
     expect(client.isActive('sess-c')).toBe(false);
     internals.dispatch({
       type: 'stream_event',
@@ -193,8 +191,6 @@ describe('OrcdClient dispatch ordering', () => {
 
     internals.dispatch({ type: 'session_created', sessionId: 'sess-live' });
     expect(client.isActive('sess-live')).toBe(true);
-    // compact_started must NOT re-flag it as compact-activated, so compact_done
-    // must not evict a session that was already running.
     internals.dispatch({
       type: 'stream_event',
       sessionId: 'sess-live',
@@ -213,8 +209,6 @@ describe('OrcdClient dispatch ordering', () => {
     const internals = client as unknown as { dispatch: (m: unknown) => void };
 
     internals.dispatch({ type: 'session_created', sessionId: 'sess-run' });
-    // bgc_started on an active session must not flag it compact-activated, so the
-    // boundary must not evict the running session.
     internals.dispatch({
       type: 'stream_event',
       sessionId: 'sess-run',
@@ -228,84 +222,19 @@ describe('OrcdClient dispatch ordering', () => {
     expect(client.isActive('sess-run')).toBe(true);
   });
 
-  it('nudges a card session to continue when a splice lands in its transcript', () => {
+  it('does not send a continuation prompt when a compaction boundary arrives', () => {
     const client = new OrcdClient({ host: '127.0.0.1', port: 0, token: 't', name: 'local' });
     const internals = client as unknown as { dispatch: (m: unknown) => void; send: (a: unknown) => void };
     const sent: unknown[] = [];
     internals.send = (a: unknown) => sent.push(a);
 
-    client.trackCard('sess-c');
-    internals.dispatch({
-      type: 'stream_event',
-      sessionId: 'sess-c',
-      event: { type: 'system', subtype: 'bgc_started' },
-    });
-    // bgc_started is the announcement, not the splice — no prompt yet.
-    expect(sent).toHaveLength(0);
+    internals.dispatch({ type: 'session_created', sessionId: 'sess-c' });
     internals.dispatch({
       type: 'stream_event',
       sessionId: 'sess-c',
       event: { type: 'system', subtype: 'compact_boundary' },
     });
-    expect(sent).toEqual([
-      expect.objectContaining({
-        action: 'message',
-        sessionId: 'sess-c',
-        prompt: 'The system compacted your conversation history just now. Continue the task you were working on.',
-        author: { userId: 0, email: 'system', kind: 'system' },
-      }),
-    ]);
-  });
-
-  it('does not nudge when the spliced session has no card', () => {
-    const client = new OrcdClient({ host: '127.0.0.1', port: 0, token: 't', name: 'local' });
-    const internals = client as unknown as { dispatch: (m: unknown) => void; send: (a: unknown) => void };
-    const sent: unknown[] = [];
-    internals.send = (a: unknown) => sent.push(a);
-
-    internals.dispatch({ type: 'session_created', sessionId: 'sess-warm' });
-    internals.dispatch({
-      type: 'stream_event',
-      sessionId: 'sess-warm',
-      event: { type: 'system', subtype: 'compact_boundary' },
-    });
-    expect(sent).toHaveLength(0);
-  });
-
-  it('does not nudge on a manual /compact finish (compact_done, not compact_boundary)', () => {
-    const client = new OrcdClient({ host: '127.0.0.1', port: 0, token: 't', name: 'local' });
-    const internals = client as unknown as { dispatch: (m: unknown) => void; send: (a: unknown) => void };
-    const sent: unknown[] = [];
-    internals.send = (a: unknown) => sent.push(a);
-
-    client.trackCard('sess-c');
-    internals.dispatch({
-      type: 'stream_event',
-      sessionId: 'sess-c',
-      event: { type: 'system', subtype: 'compact_started' },
-    });
-    internals.dispatch({
-      type: 'stream_event',
-      sessionId: 'sess-c',
-      event: { type: 'system', subtype: 'compact_done' },
-    });
-    expect(sent).toHaveLength(0);
-  });
-
-  it('stops nudging a card session once it exits', () => {
-    const client = new OrcdClient({ host: '127.0.0.1', port: 0, token: 't', name: 'local' });
-    const internals = client as unknown as { dispatch: (m: unknown) => void; send: (a: unknown) => void };
-    const sent: unknown[] = [];
-    internals.send = (a: unknown) => sent.push(a);
-
-    client.trackCard('sess-c');
-    internals.dispatch({ type: 'session_exit', sessionId: 'sess-c', state: 'completed' });
-    internals.dispatch({
-      type: 'stream_event',
-      sessionId: 'sess-c',
-      event: { type: 'system', subtype: 'compact_boundary' },
-    });
-    expect(sent).toHaveLength(0);
+    expect(sent).toEqual([]);
   });
 
   it('constructs with host/port/token options', () => {
@@ -338,7 +267,6 @@ describe('OrcdClient dispatch ordering', () => {
   it('schedules a reconnect when the initial dial fails', async () => {
     const client = new OrcdClient({ host: '127.0.0.1', port: 1, token: 't', name: 'local' });
     await expect(client.connect()).rejects.toBeTruthy();
-    // The retry is armed by 'close', which follows the error event on a socket.
     await new Promise((resolve) => setTimeout(resolve, 20));
     const internals = client as unknown as { reconnectTimer: unknown };
     expect(internals.reconnectTimer).not.toBeNull();
@@ -429,8 +357,6 @@ describe('OrcdClient provider config', () => {
       defaultModel: 'gpt5',
       providers: { openai: { label: 'OpenAI' } },
     });
-    // The cached capabilities are what every context window and default in the
-    // backend is derived from, so a save has to refresh them.
     expect(client.capabilities?.providers[0]?.id).toBe('openai');
   });
 

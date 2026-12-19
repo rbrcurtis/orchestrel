@@ -11,7 +11,6 @@ import { hasEnabledScheduledJobs } from '../../shared/scheduled-jobs';
 import type { OrcdClient } from '../orcd-client';
 import { windowForCard } from '../config/capabilities';
 
-// ── Session → Card routing map ───────────────────────────────────────────────
 
 const sessionCardMap = new Map<string, number>();
 const bgcMap = new Map<string, number>();
@@ -21,10 +20,6 @@ const contextSavedAt = new Map<number, number>();
 const CONTEXT_SAVE_MIN_MS = 1000;
 const lastContextByCard = new Map<number, { contextTokens: number; contextWindow: number }>();
 
-// Cards whose ws handler is in the middle of `client.create()`. The column is
-// set to 'running' optimistically before the orcd roundtrip so the board
-// updates instantly; this set tells board:changed / agent:status reactors that
-// the missing active session is expected, not a dead one.
 const pendingCreates = new Set<number>();
 
 export function markCreatePending(cardId: number): void {
@@ -77,7 +72,6 @@ function routeBgcEvent(sessionId: string, event: Record<string, unknown>): numbe
   return bgcMap.get(sessionId);
 }
 
-// ── Global orcd message router ───────────────────────────────────────────────
 
 const routedClients = new WeakSet<OrcdClient>();
 
@@ -98,9 +92,6 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
     let isAutoContinue = false;
     if (cardId == null && msg.type === 'stream_event') {
       const sdkEvent = msg.event as Record<string, unknown>;
-      // The errored run's session_exit already untracked the session, and the
-      // compact_boundary just before it cleared bgcMap — find the card in the DB
-      // instead so the continue run's events (including message_start) route.
       if (sdkEvent.type === 'system' && sdkEvent.subtype === 'auto_continue') {
         isAutoContinue = true;
       } else {
@@ -134,11 +125,6 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
         bus.publish(`card:${cardId}:sdk`, sdkEvent);
       }
 
-      // An assistant turn beginning means the agent is actively working again.
-      // Card→review now fires only on agent_end (end of the whole run), so this
-      // no longer fights per-turn flicker; it remains as a guard to pull a card
-      // back to running if the agent resumes work while it sits in review
-      // (e.g. a queued follow-up), so its state tracks the agent.
       const startMsg = sdkEvent.message as { role?: string } | undefined;
       if (sdkEvent.type === 'message_start' && startMsg?.role === 'assistant') {
         await handleTurnStart(cardId);
@@ -159,25 +145,14 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
 
         if (sys.subtype === 'bgc_started' || sys.subtype === 'compact_started') {
           bgcMap.set(msg.sessionId, cardId);
-          // A manual compact (button or /compact) runs no assistant turn, so
-          // message_start never fires — move the card to running here so it shows
-          // "turn started" while the compaction runs. No-op for an auto mid-run
-          // BGC: the card is already running.
           await handleTurnStart(cardId);
         }
 
-        // The automated BGC continue is resuming an errored run: the session was
-        // untracked by that run's session_exit, so re-tracking happened in the
-        // router fallback above — pull the card back to running like a user
-        // follow-up would.
         if (sys.subtype === 'auto_continue') {
           console.log(`[oc:${cardId}] auto_continue: moving card to running`);
           await handleTurnStart(cardId);
         }
 
-        // A failed BGC is terminal too, but it is not a compaction: leave the card's
-        // context size alone, just stop routing its late events. If a manual compact
-        // drove the card to running, bring it back the way a finished turn would.
         if (sys.subtype === 'bgc_failed') {
           bgcMap.delete(msg.sessionId);
           console.log(`[oc:${cardId}] bgc_failed: ${String(sys.message ?? 'no reason given')}`);
@@ -273,16 +248,10 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
   console.log('[orcd-router] global handler registered');
 }
 
-// ── Turn start / complete / Session exit ─────────────────────────────────────
 
 async function handleTurnStart(cardId: number): Promise<void> {
   const repo = AppDataSource.getRepository(Card);
   const card = await repo.findOneBy({ id: cardId });
-  // Move to running only from a non-running, non-terminal column: already-
-  // running is a no-op, and done/archive mean the card was parked there on
-  // purpose — only an explicit prompt (which sets running itself) may pull it
-  // back. Without this, a mid-turn drag to done would snap back on the next
-  // assistant message.
   if (card && card.column !== 'running' && card.column !== 'done' && card.column !== 'archive') {
     const from = card.column;
     card.column = 'running';
@@ -298,7 +267,6 @@ async function handleTurnStart(cardId: number): Promise<void> {
  * turn_complete/session_exit to move it, so park it in review now.
  */
 // oxlint-disable orchestrel/log-before-early-return -- high-frequency path: most
-// bgc_failed events arrive mid-run with the card already settled elsewhere.
 async function settleCompactCard(cardId: number, sessionId: string): Promise<void> {
   const repo = AppDataSource.getRepository(Card);
   const card = await repo.findOneBy({ id: cardId });
@@ -374,10 +342,6 @@ async function handleSessionExit(
   const hadPendingAsyncAfterTurn = pendingAsyncAfterTurnComplete.get(sessionId) === true;
   pendingAsyncAfterTurnComplete.delete(sessionId);
 
-  // The session is gone, so nothing else will ever settle the card: park whatever is
-  // still running, whatever the run's outcome. An errored exit used to be exempt, which
-  // left the card in running with no session behind it until the next orcd reconnect
-  // reconciled it.
   if (card && card.column === 'running') {
     card.column = 'review';
     card.updatedAt = new Date().toISOString();
@@ -390,18 +354,11 @@ async function handleSessionExit(
     card.column !== 'done' &&
     card.column !== 'review'
   ) {
-    // Background/async work that kept the session alive after the turn
-    // finished — surface the card in review so Ryan sees the new output. An errored
-    // session is left where it is: its failure is already on the session.
     card.column = 'review';
     card.updatedAt = new Date().toISOString();
     await repo.save(card);
   }
 
-  // A card moved to done/archive mid-turn kept its session alive to finish the
-  // work, and the board:changed reaper deferred killing its worktree processes
-  // for that reason. The session has now exited — anything still running in the
-  // worktree is an orphan, so reap it based on the card's current column.
   if (card && card.column !== 'running' && card.column !== 'review' && card.worktreeBranch && card.projectId) {
     const { Project } = await import('../models/Project');
     const proj = await Project.findOneBy({ id: card.projectId });
@@ -413,9 +370,6 @@ async function handleSessionExit(
     }
   }
 
-  // If the card was archived while its session kept running, the board:changed
-  // handler deferred worktree cleanup to avoid breaking the live session.
-  // Now that the session has actually exited, remove the worktree.
   if (card && card.column === 'archive') {
     await cleanupWorktreeForCard(card);
   }
@@ -426,7 +380,6 @@ async function handleSessionExit(
   });
 }
 
-// ── Per-node sync ───────────────────────────────────────────────────────────
 
 /**
  * Work that outlives one node's pass. Projects are loaded once and the scheduled-job
@@ -460,25 +413,16 @@ export async function syncNode(client: OrcdClient, ctx: SyncContext, bus: Messag
   const sessions = await client.list();
   const live = new Set(sessions.sessions.filter((s) => s.state === 'running').map((s) => s.id));
 
-  // Re-seed in-memory isActive tracking + router mapping for every live session that
-  // maps to a card on this node. isActive() then tells the truth, so auto-start and
-  // agent:send detect an existing session and route through create (which passes
-  // summarizeThreshold + attaches the lifecycle hooks).
   const liveCards = live.size
     ? await repo.find({ where: { sessionId: In([...live]), nodeName: node }, select: ['id', 'sessionId'] })
     : [];
   for (const card of liveCards) {
     const sessionId = card.sessionId as string;
     client.markActive(sessionId);
-    client.trackCard(sessionId);
     trackSession(card.id, sessionId);
     console.log(`[reconcile] re-seeded tracking for card ${card.id} session ${sessionId.slice(0, 8)}`);
   }
 
-  // Settle the running column. A card with no sessionId is still in the pre-session
-  // starting window and stays in running: start what never started, park what died.
-  // Another node's session list never holds this node's sessions, so the node filter
-  // is what keeps those cards from being parked or started on the wrong daemon.
   const runningCards = await repo.find({ where: { column: 'running', nodeName: node } });
   for (const card of runningCards) {
     if (card.sessionId && live.has(card.sessionId)) {
@@ -508,13 +452,6 @@ export async function syncNode(client: OrcdClient, ctx: SyncContext, bus: Messag
   );
 }
 
-// Re-arm scheduled background agents after an orcd restart. The pi-subagents
-// scheduler's timers live only in orcd memory, so a restart drops them; the enabled
-// jobs persist on disk in each worktree. For every card on this node whose worktree
-// still has an enabled job, ask orcd to warm (resume + hold) the session so the
-// scheduler re-arms and the job fires at its time. Column-independent: a job fires
-// whether the card sits in review, done, etc. warm() no-ops when the session is
-// already resident.
 async function rearmScheduledSessions(client: OrcdClient, live: Set<string>, ctx: SyncContext): Promise<number> {
   const repo = AppDataSource.getRepository(Card);
   const cards = await repo.find({
@@ -571,7 +508,6 @@ function hasJobsIn(cwd: string, ctx: SyncContext): boolean {
   return found;
 }
 
-// ── Board event listeners ────────────────────────────────────────────────────
 
 export function registerAutoStart(bus: MessageBus = messageBus): void {
   bus.subscribe('board:changed', async (payload) => {
@@ -585,7 +521,6 @@ export function registerAutoStart(bus: MessageBus = messageBus): void {
       return;
     }
 
-    // Card entered running
     if (newColumn === 'running' && oldColumn !== 'running') {
       const client = await clientForCard(card);
       if (!client) {
@@ -597,9 +532,6 @@ export function registerAutoStart(bus: MessageBus = messageBus): void {
         return;
       }
 
-      // afterInsert publishes board:changed before the insert transaction
-      // commits, so the re-read can race the insert and see nothing. Retry
-      // once after the commit lands before declaring the card gone.
       let fullCard = await repo().findOneBy({ id: card.id });
       if (!fullCard) {
         await new Promise((r) => setTimeout(r, 300));
@@ -610,15 +542,11 @@ export function registerAutoStart(bus: MessageBus = messageBus): void {
         return;
       }
 
-      // Check if already active in orcd
       if (fullCard.sessionId && client.isActive(fullCard.sessionId)) {
         console.log(`[oc:auto-start] card #${card.id} session ${fullCard.sessionId.slice(0, 8)} already active`);
         return;
       }
 
-      // A prompt submitted via ws already set the column and is creating the
-      // session itself — auto-starting here would spawn a duplicate session
-      // with the description as prompt.
       if (isCreatePending(card.id)) {
         console.log(`[oc:auto-start] card #${card.id} create already in flight from ws handler, skipping`);
         return;
@@ -633,8 +561,6 @@ export function registerAutoStart(bus: MessageBus = messageBus): void {
   });
 }
 
-// Remove the worktree for an archived card. Returns true if a removal was
-// attempted/completed, false if there was nothing to clean up.
 async function cleanupWorktreeForCard(card: Card): Promise<void> {
   if (!card.worktreeBranch || !card.projectId) {
     console.log(`[oc:worktree] card ${card.id} has no worktree/project, skipping cleanup`);
@@ -660,7 +586,6 @@ async function cleanupWorktreeForCard(card: Card): Promise<void> {
     console.log(`[oc:worktree] removed ${wtPath} on node ${card.nodeName}`);
   } catch (err) {
     console.error(`[oc:worktree] cleanup failed for card ${card.id}:`, err);
-    // handled: cleanup failure is non-fatal
   }
 }
 
@@ -682,9 +607,6 @@ export function registerWorktreeCleanup(bus: MessageBus = messageBus): void {
       return;
     }
 
-    // Archiving no longer kills a live session — the agent may still be running
-    // a final fire-and-forget command in its worktree. Removing it now would
-    // break that session, so defer cleanup until session_exit fires.
     const client = await clientForCard(card);
     if (card.sessionId && client?.isActive(card.sessionId)) {
       console.log(
@@ -697,29 +619,11 @@ export function registerWorktreeCleanup(bus: MessageBus = messageBus): void {
   });
 }
 
-// Kill stray processes a session left running in its worktree — e.g. the
-// `sleep 900` background poll loops Pi spawns but never reaps when the agent
-// session exits (they orphan onto the orcd process and pile up, holding GBs of
-// RAM). Attribution is by working directory, so it only touches processes that
-// belong to THIS card's worktree and never another live session's. Once the
-// worktree dir has been removed (archive cleanup) the kernel appends a
-// " (deleted)" suffix to the cwd symlink target — strip it before comparing.
-// The trailing-slash guard prevents a prefix collision between sibling
-// worktrees (e.g. `neural-engine` vs `neural-engine-optimization`).
-// True when a process working directory belongs to `worktree`. Strips the
-// kernel's " (deleted)" suffix (present after the worktree dir is removed) and
-// uses a trailing-slash guard so a sibling worktree whose path is a string
-// prefix (e.g. `neural-engine` vs `neural-engine-optimization`) is NOT matched.
 export function cwdMatchesWorktree(rawCwd: string, worktree: string): boolean {
   const cwd = rawCwd.replace(/ \(deleted\)$/, '');
   return cwd === worktree || cwd.startsWith(`${worktree}/`);
 }
 
-// True when the process has a controlling TTY (tty_nr, field 7 of
-// /proc/pid/stat, is nonzero). Interactive shells and anything Ryan runs in a
-// terminal have one; agent-spawned orphans run under orcd with no TTY. The
-// comm field (parenthesized, may contain spaces/parens) is skipped by parsing
-// after the LAST ')'; tty_nr is then the 5th space-separated field.
 export function statHasControllingTty(stat: string): boolean {
   const rest = stat.slice(stat.lastIndexOf(')') + 1).trim();
   const ttyNr = rest.split(' ')[4];
@@ -747,33 +651,24 @@ function reapWorktreeProcesses(worktree: string): number {
     try {
       cwd = readlinkSync(`/proc/${pid}/cwd`);
     } catch {
-      continue; // process gone or not ours
+      continue;
     }
     if (!cwdMatchesWorktree(cwd, worktree)) continue;
-    // Never kill interactive processes — a terminal cd'd into the worktree is
-    // Ryan's, not an orphaned agent task.
     try {
       if (statHasControllingTty(readFileSync(`/proc/${pid}/stat`, 'utf8'))) continue;
     } catch {
-      continue; // process gone mid-scan
+      continue;
     }
     try {
       process.kill(pid, 'SIGKILL');
       killed++;
     } catch {
-      // already gone — fine
     }
   }
   return killed;
 }
 /* oxlint-enable orchestrel/log-in-catch, orchestrel/log-before-early-return */
 
-// Reap a card's leftover worktree processes whenever it lands in a column that
-// isn't active work. running/review may legitimately have live background
-// tasks; done/ready/archive/backlog must not, so anything still running in the
-// worktree is an orphan and gets killed. Independent board:changed listener:
-// order-independent (strips " (deleted)" so it composes with worktree cleanup
-// regardless of which fires first) and assumes nothing about prior steps.
 export function registerProcessReaper(bus: MessageBus = messageBus): void {
   bus.subscribe('board:changed', async (payload) => {
     const { card, newColumn } = payload as {
@@ -785,15 +680,9 @@ export function registerProcessReaper(bus: MessageBus = messageBus): void {
       console.log(`[reaper] board:changed with null card, skipping`);
       return;
     }
-    // running/review may have live background work — leave it alone. (High
-    // frequency; intentionally silent.)
     // oxlint-disable-next-line orchestrel/log-before-early-return
     if (newColumn === 'running' || newColumn === 'review') return;
 
-    // A live session means the card was parked here mid-turn (e.g. a fire-and-
-    // forget prompt moved to done/archive without waiting for the reply). Its
-    // processes are still in use — reaping them would kill the running turn.
-    // handleSessionExit reaps based on the column once the session ends.
     const client = await clientForCard(card);
     if (card.sessionId && client?.isActive(card.sessionId)) {
       console.log(
@@ -862,8 +751,6 @@ async function startCardSession(client: OrcdClient, card: Card, bus: MessageBus 
     }
 
     const effort = card.thinkingLevel === 'off' ? 'disabled' : card.thinkingLevel;
-    // Heal the persisted context window from the node's live capabilities (the
-    // node is connected here). See windowForCard for why the cache drifts.
     const window = windowForCard(card);
     const sessionId = await client.create({
       prompt,
@@ -880,10 +767,7 @@ async function startCardSession(client: OrcdClient, card: Card, bus: MessageBus 
 
     card.sessionId = sessionId;
     card.contextWindow = window;
-    client.trackCard(sessionId);
     if (pending.length > 0) card.pendingInitialFiles = [];
-    // The card description is the first prompt sent. Follow-up prompts increment
-    // promptsSent in the ws message handler; this covers the initial start.
     if (startedFromDescription) card.promptsSent = (card.promptsSent ?? 0) + 1;
     trackSession(card.id, sessionId);
     card.updatedAt = new Date().toISOString();

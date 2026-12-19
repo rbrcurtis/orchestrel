@@ -1,5 +1,5 @@
 import { createConnection, type Socket } from 'net';
-import { SYSTEM_AUTHOR, type OrcdAction, type OrcdMessage } from '../shared/orcd-protocol';
+import type { OrcdAction, OrcdMessage } from '../shared/orcd-protocol';
 import type { FileRef } from '../shared/ws-protocol';
 
 export interface OrcdClientOpts {
@@ -22,11 +22,6 @@ const REQUEST_TIMEOUT_MS = 130_000;
  * Manages connection, reconnection, and message dispatch.
  */
 export class OrcdClient {
-  /** Nudges a card whose transcript just absorbed a splice, so the pi process
-   *  picks the task back up instead of the card stalling after compaction. */
-  static readonly BGC_CONTINUE_PROMPT =
-    'The system compacted your conversation history just now. Continue the task you were working on.';
-
   private socket: Socket | null = null;
   /** Chunks of the line currently being received; joined once a newline arrives. */
   private partialLine: Buffer[] = [];
@@ -67,11 +62,6 @@ export class OrcdClient {
    *  them — an already-active session must stay active after compaction. */
   private compactActivated = new Set<string>();
 
-  /** Sessions this BE has a card for. A splice landing in such a transcript needs
-   *  a continue prompt; splices in card-less sessions (warmed job sessions, etc.)
-   *  must not spawn a turn. */
-  private cardSessions = new Set<string>();
-
   /** Callback invoked when OrcdClient reconnects (orcd restarted) */
   private reconnectCallback: (() => void) | null = null;
 
@@ -86,18 +76,6 @@ export class OrcdClient {
    */
   onReconnect(cb: () => void): void {
     this.reconnectCallback = cb;
-  }
-
-  /** Remember that a card is bound to this session, so a BGC splice landing in its
-   *  transcript sends the continue prompt. Idempotent — re-creating the same
-   *  session for the same card (resume path) re-tracks harmlessly. */
-  trackCard(sessionId: string): void {
-    this.cardSessions.add(sessionId);
-  }
-
-  /** Forget a card's binding to this session (the card's session was closed out). */
-  untrackCard(sessionId: string): void {
-    this.cardSessions.delete(sessionId);
   }
 
   /**
@@ -149,14 +127,11 @@ export class OrcdClient {
 
       sock.on('close', () => {
         this.connected = false;
-        // activeSessions is stale after disconnect — orcd may have restarted.
-        // Reconcile will re-seed from orcd.list() on reconnect.
         this.activeSessions.clear();
         if (this.destroyed) {
           console.log(`[orcd-client:${this.nodeName}] disconnected after explicit shutdown`);
           return;
         }
-        // A newer connect() replaced this socket; its close is not news.
         if (generation !== this.connectGeneration) {
           console.log(`[orcd-client:${this.nodeName}] stale socket closed; a newer connection owns the node`);
           return;
@@ -445,14 +420,12 @@ export class OrcdClient {
   close(sessionId: string): void {
     this.send({ action: 'close', sessionId });
     this.activeSessions.delete(sessionId);
-    this.cardSessions.delete(sessionId);
   }
 
   async deleteSession(sessionId: string, cwd: string): Promise<void> {
     const msg = await this.request({ action: 'delete_session', sessionId, cwd } as OrcdAction);
     if (msg.type !== 'ok') throw new Error('expected ok reply');
     this.activeSessions.delete(sessionId);
-    this.cardSessions.delete(sessionId);
   }
 
   /**
@@ -588,8 +561,6 @@ export class OrcdClient {
   async getTranscriptSnapshot(sessionId: string, cursor?: import('../shared/transcript-sync').TranscriptCursor) {
     const msg = await this.request({ action: 'get_transcript', sessionId, ...(cursor ? { cursor } : {}) });
     if (msg.type !== 'transcript_snapshot') throw new Error('Expected transcript snapshot');
-    // A replayed answer carries no snapshot: orcd already sent the events the
-    // caller missed, so the caller keeps the state it had.
     return { snapshot: msg.snapshot, replayed: msg.replayed === true };
   }
 
@@ -630,8 +601,6 @@ export class OrcdClient {
   }
 
   private dispatch(msg: OrcdMessage): void {
-    // Short-circuit: if the message carries a requestId matching a pending request, resolve it directly.
-    // This only fires for messages sent via request(), never for create/list which don't set requestId.
     const anyMsg = msg as OrcdMessage & { requestId?: string };
     if (anyMsg.requestId && this.pending.has(anyMsg.requestId)) {
       const p = this.pending.get(anyMsg.requestId)!;
@@ -643,7 +612,6 @@ export class OrcdClient {
       return;
     }
 
-    // Handle session_created for pending create calls
     if (msg.type === 'session_created') {
       this.activeSessions.add(msg.sessionId);
       const pending = this.pendingCreates.shift();
@@ -661,28 +629,13 @@ export class OrcdClient {
       }
     }
 
-    // Track session lifecycle — only on actual exit, not on result
     if (msg.type === 'session_exit') {
       this.activeSessions.delete(msg.sessionId);
-      this.cardSessions.delete(msg.sessionId);
     }
 
-    // A foreground `/compact` runs session.compact() OUTSIDE a run loop, so orcd
-    // emits no session_created/session_exit for it — isActive() would report the
-    // session inactive for the whole compaction. Moving the card to running then
-    // fires auto-start, which sees "inactive" and spawns a throwaway empty-prompt
-    // turn that instantly exits, flickering the card back to review. Treat the
-    // compaction window as active so auto-start + agent:status leave the card
-    // running for its full duration.
     if (msg.type === 'stream_event') {
       const ev = msg.event as { type?: string; subtype?: string } | undefined;
       if (ev?.type === 'system') {
-        // A manual compact (button or /compact) runs outside a run loop on an idle
-        // session, so orcd emits no session_created/session_exit for it — isActive()
-        // would report the session inactive for the whole compaction. Activating the
-        // compaction window keeps auto-start and agent:status from yanking the card
-        // out of running mid-compact. A mid-run BGC's session is already active, so
-        // this only ever flips an idle session.
         if (
           (ev.subtype === 'compact_started' || ev.subtype === 'bgc_started') &&
           !this.activeSessions.has(msg.sessionId)
@@ -690,35 +643,17 @@ export class OrcdClient {
           this.activeSessions.add(msg.sessionId);
           this.compactActivated.add(msg.sessionId);
         }
-        // Only evict if THIS compaction is what marked the session active. A compact
-        // on a genuinely-running session must stay active afterward.
         if (
           (ev.subtype === 'compact_done' || ev.subtype === 'compact_boundary' || ev.subtype === 'bgc_failed') &&
           this.compactActivated.delete(msg.sessionId)
         ) {
           this.activeSessions.delete(msg.sessionId);
         }
-        // compact_boundary means a compaction splice just landed in this transcript.
-        // The pi process needs a nudge to pick the task back up, or the card stalls
-        // after compaction. A prompt sent mid-run is held by orcd until the splice
-        // lands, so it is safe to send here regardless of run state. Manual
-        // /compact ends with compact_done, not compact_boundary, so this only ever
-        // fires for background compaction.
-        if (ev.subtype === 'compact_boundary' && this.cardSessions.has(msg.sessionId)) {
-          this.message(msg.sessionId, OrcdClient.BGC_CONTINUE_PROMPT, undefined, SYSTEM_AUTHOR);
-        }
       }
     }
 
-    // On CC session fork, also track the new id so isActive()/subscribe() work
     if (msg.type === 'session_id_update' && this.activeSessions.has(msg.sessionId)) {
       this.activeSessions.add(msg.newSessionId);
-    }
-    // A forked card session must keep its card binding on the new id, or the next
-    // splice lands in a session the nudge no longer recognizes.
-    if (msg.type === 'session_id_update' && this.cardSessions.has(msg.sessionId)) {
-      this.cardSessions.delete(msg.sessionId);
-      this.cardSessions.add(msg.newSessionId);
     }
 
     this.dispatchChain = this.dispatchChain

@@ -43,9 +43,6 @@ const mockCards: MockCard[] = [
     description: '',
   },
 ];
-// TypeORM FindOperator duck-typing, so the mocked find() honours the where clause the
-// production code pushes into SQL. Without this, a test asserting that a query filters
-// by node would pass whatever the query actually said.
 type FindOp = { type?: string; _type?: string; value?: unknown; _value?: unknown };
 
 function matchesOp(actual: unknown, expected: unknown): boolean {
@@ -112,14 +109,11 @@ function syncCtx(projects: Array<{ id: number; path: string }> = []): SyncContex
   };
 }
 
-// We test the routing concept: orcd messages for a tracked session
-// should be published to the correct card's bus topics.
 
 describe('orcd message router', () => {
   let bus: MessageBus;
   let handler: ((msg: unknown) => void | Promise<void>) | null;
 
-  // Minimal mock OrcdClient — captures the onMessage handler
   const mockClient = {
     onMessage: vi.fn((h: (msg: unknown) => void) => {
       handler = h;
@@ -512,8 +506,6 @@ describe('orcd message router', () => {
     initOrcdRouter(mockClient as never, bus);
     trackSession(42, 'sess-abc');
     mockCards[0].column = 'review';
-    // No client registered → the session is inactive, i.e. the compact is the
-    // only thing driving the card.
     mockGetClientByNode.mockReturnValue(undefined);
     mockRepo.save.mockClear();
 
@@ -539,8 +531,6 @@ describe('orcd message router', () => {
     initOrcdRouter(mockClient as never, bus);
     trackSession(42, 'sess-abc');
     mockCards[0].column = 'running';
-    // Mid-run BGC: the agent run owns the card, so the boundary must not settle
-    // it — turn_complete/session_exit do that.
     mockGetClientByNode.mockReturnValue({ isActive: () => true });
 
     await handler!({
@@ -557,7 +547,7 @@ describe('orcd message router', () => {
     const { initOrcdRouter, trackSession, untrackSession } = await import('./card-sessions');
     initOrcdRouter(mockClient as never, bus);
     trackSession(42, 'sess-abc');
-    untrackSession('sess-abc'); // the errored run's session_exit
+    untrackSession('sess-abc');
     mockCards[0].column = 'review';
     mockGetClientByNode.mockReturnValue(undefined);
 
@@ -573,7 +563,6 @@ describe('orcd message router', () => {
 
     expect(mockCards[0].column).toBe('running');
     expect(mockRepo.save).toHaveBeenCalled();
-    // The session is re-tracked, so the continue run's events route again.
     const before = sdkSpy.mock.calls.length;
     handler!({
       type: 'stream_event',
@@ -639,9 +628,6 @@ describe('orcd message router', () => {
     card.contextWindow = 200000;
     mockRepo.save.mockClear();
 
-    // The number the stream repeats: the card already holds it, so persisting it is a no-op
-    // commit. A stream repeats an unchanged report constantly, and on a slow disk those
-    // commits starve the event loop (see the throttle above).
     handler!({
       type: 'context_usage',
       sessionId: 'sess-abc',
@@ -651,7 +637,6 @@ describe('orcd message router', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(mockRepo.save).not.toHaveBeenCalled();
 
-    // A real change is still persisted, once the throttle window has passed.
     await new Promise((r) => setTimeout(r, 1050));
     handler!({
       type: 'context_usage',
@@ -830,7 +815,6 @@ describe('orcd message router', () => {
       eventIndex: 1,
       event: { type: 'system', subtype: 'bgc_failed', session_id: 'sess-abc', message: 'exploded' },
     });
-    // Terminal for the compact: back to review, context size untouched.
     expect(mockCards[0].column).toBe('review');
     expect(mockCards[0].contextTokens).toBe(50000);
   });
@@ -840,8 +824,6 @@ describe('orcd message router', () => {
     initOrcdRouter(mockClient as never, bus);
     trackSession(42, 'sess-abc');
     mockCards[0].contextTokens = 50000;
-    // Mid-run BGC failure: the session is still active, so the card stays
-    // running for the agent run that owns it.
     mockGetClientByNode.mockReturnValue({ isActive: () => true });
 
     await handler!({
@@ -866,7 +848,6 @@ describe('orcd message router', () => {
       },
     });
 
-    // Terminal for the UI's in-progress state, but not a compaction: no context reset.
     expect(sdkSpy).toHaveBeenCalledWith(
       expect.objectContaining({ subtype: 'bgc_failed', message: 'generation hit the token cap' }),
     );
@@ -955,7 +936,6 @@ describe('syncNode', () => {
         sessions: [],
       })),
       markActive: vi.fn(),
-      trackCard: vi.fn(),
       create: vi.fn(async () => 'sess-new'),
     };
 
@@ -963,8 +943,6 @@ describe('syncNode', () => {
 
     expect(mockCards[0].column).toBe('running');
     expect(mockCards[0].sessionId).toBe('sess-new');
-    // The action also carries the acting user's preference body, whose content is
-    // whatever this checkout's data/preferences holds — assert the metadata only.
     expect(client.create).toHaveBeenCalledWith(
       expect.objectContaining({
         prompt: undefined,
@@ -1036,7 +1014,6 @@ describe('syncNode', () => {
         sessions: [],
       })),
       markActive: vi.fn(),
-      trackCard: vi.fn(),
       create: vi.fn(async () => 'sess-new'),
     };
 
@@ -1065,8 +1042,6 @@ describe('syncNode', () => {
     mockCards[0].column = 'running';
     mockCards[0].sessionId = 'sess-abc';
     mockRepo.save.mockClear();
-    // Node 'max' reconcile must not touch a 'local' card just because its
-    // session is absent from max's session list.
     const client = {
       nodeName: 'max',
       list: vi.fn(async () => ({
@@ -1104,8 +1079,6 @@ describe('syncNode', () => {
     await syncNode(client as never, syncCtx([{ id: 7, path: '/tmp/project' }]), bus);
 
     expect(mockHasEnabledScheduledJobs).toHaveBeenCalledWith(resolveWorkDir('card-42', '/tmp/project'));
-    // warm() also carries the preference body for the resumed session; its content is
-    // whatever this checkout's data/preferences holds, so assert the metadata only.
     expect(warm).toHaveBeenCalledWith(
       expect.objectContaining({
         sessionId: 'sess-abc',
@@ -1126,8 +1099,6 @@ describe('syncNode', () => {
     mockCards[0].worktreeBranch = 'card-42';
     mockHasEnabledScheduledJobs.mockReturnValue(true);
     const warm = vi.fn(async () => undefined);
-    // warm() creates the session it is asked to warm, so handing max a local card
-    // would run that card's agent on the wrong box.
     const client = {
       nodeName: 'max',
       list: vi.fn(async () => ({ type: 'session_list', sessions: [] })),
@@ -1238,8 +1209,6 @@ describe('registerAutoStart', () => {
     registerAutoStart(bus);
     mockCards[0].sessionId = null;
     mockIsActive.mockReturnValue(false);
-    // afterInsert publishes board:changed before the insert transaction
-    // commits; the first re-read sees nothing, the retry sees the row.
     mockRepo.findOneBy.mockResolvedValueOnce(null).mockResolvedValueOnce(mockCards[0]);
 
     bus.publish('board:changed', {
@@ -1265,13 +1234,11 @@ describe('cwdMatchesWorktree', () => {
 
   it('matches even after the worktree dir was deleted', async () => {
     const { cwdMatchesWorktree } = await import('./card-sessions');
-    // The kernel appends " (deleted)" to /proc/<pid>/cwd once the dir is removed.
     expect(cwdMatchesWorktree(`${wt} (deleted)`, wt)).toBe(true);
   });
 
   it('does not match a sibling worktree that shares a path prefix', async () => {
     const { cwdMatchesWorktree } = await import('./card-sessions');
-    // Without the trailing-slash guard this would reap the wrong session.
     expect(cwdMatchesWorktree(`${wt}-optimization`, wt)).toBe(false);
     expect(cwdMatchesWorktree(`${wt}-optimization/src`, wt)).toBe(false);
   });
@@ -1280,7 +1247,6 @@ describe('cwdMatchesWorktree', () => {
 describe('statHasControllingTty', () => {
   it('detects a controlling TTY (interactive shell)', async () => {
     const { statHasControllingTty } = await import('./card-sessions');
-    // tty_nr is field 7 (34816 = pts/0)
     expect(statHasControllingTty('1234 (bash) S 1 1234 1234 34816 1234 4194304 0 0')).toBe(true);
   });
 
@@ -1291,7 +1257,6 @@ describe('statHasControllingTty', () => {
 
   it('handles comm names containing spaces and parens', async () => {
     const { statHasControllingTty } = await import('./card-sessions');
-    // comm is parenthesized and may itself contain ') ' — must split after the LAST ')'
     expect(statHasControllingTty('999 (weird) name (x) S 1 999 999 0 -1 4194304 0 0')).toBe(false);
     expect(statHasControllingTty('999 (weird) name (x) S 1 999 999 34816 999 4194304 0 0')).toBe(true);
   });

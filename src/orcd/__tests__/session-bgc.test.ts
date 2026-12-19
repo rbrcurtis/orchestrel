@@ -43,24 +43,21 @@ describe('OrcdSession BGC event mapping', () => {
     });
     s['suppressedOverflowError'] = '400 {"error":{"message":"This model\'s maximum context length is 240000 tokens"}}';
 
-    expect(errors).toEqual([]); // held back while the compaction has a chance
+    expect(errors).toEqual([]);
     s.emitSuppressedOverflowError();
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('maximum context length');
-    s.emitSuppressedOverflowError(); // one-shot: a second call must not repeat it
+    s.emitSuppressedOverflowError();
     expect(errors).toHaveLength(1);
   });
 
   it('context_usage window prefers node config over a stale BE-passed value', () => {
-    // Card 1875 regression: a fable (1M) card persisted contextWindow=200000 from
-    // when the model was 200k. orcd must divide by config's live 1M window, else
-    // BGC fires at ~90% mid-turn. Config wins; the stale BE value is only a fallback.
     const s = new OrcdSession({
       cwd: '/tmp',
       model: 'fable',
       provider: 'anthropic',
       sessionId: 'window',
-      contextWindow: 200000, // stale card value
+      contextWindow: 200000,
       providerConfig: {
         type: 'anthropic',
         label: 'Anthropic',
@@ -142,6 +139,25 @@ describe('OrcdSession context accounting', () => {
     s.emitCompactDone();
 
     expect(s.lastContextTokens).toBe(0);
+  });
+
+  it('discards usage from a turn_end that splices context in a turn-end hook', () => {
+    const s = new OrcdSession({ cwd: '/tmp', model: 'm', provider: 'test', sessionId: 'splice-hook' });
+    const reports = contextReports(s);
+    let remainingSplices = 1;
+    s.onTurnEnd(() => {
+      if (remainingSplices === 0) return;
+      remainingSplices -= 1;
+      s.emitCompactBoundary();
+    });
+
+    s['emitMappedPiEvent'](usageEvent(222336));
+    expect(reports).toEqual([]);
+    expect(s.lastContextTokens).toBe(0);
+
+    s['emitMappedPiEvent'](usageEvent(40000));
+    expect(reports).toEqual([40000]);
+    expect(s.lastContextTokens).toBe(40000);
   });
 });
 
