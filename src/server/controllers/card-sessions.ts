@@ -51,28 +51,6 @@ async function clientForCard(card: { nodeName: string }): Promise<OrcdClient | n
   return initState.getClientByNode(card.nodeName);
 }
 
-function isBgcSystemEvent(
-  event: Record<string, unknown>,
-): event is { type: 'system'; subtype?: string; session_id?: string; message?: string } {
-  return (
-    event.type === 'system' &&
-    (event.subtype === 'bgc_started' ||
-      event.subtype === 'bgc_failed' ||
-      event.subtype === 'compact_boundary' ||
-      event.subtype === 'compact_started' ||
-      event.subtype === 'compact_done')
-  );
-}
-
-function routeBgcEvent(sessionId: string, event: Record<string, unknown>): number | undefined {
-  if (!isBgcSystemEvent(event)) {
-    console.log(`[orcd-router] routeBgcEvent: non-BGC event for session ${sessionId.slice(0, 8)}, skipping`);
-    return undefined;
-  }
-  return bgcMap.get(sessionId);
-}
-
-
 const routedClients = new WeakSet<OrcdClient>();
 
 export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus): void {
@@ -90,15 +68,26 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
     }
     let cardId = sessionCardMap.get(msg.sessionId);
     let isAutoContinue = false;
+    let isBgcEvent = false;
     if (cardId == null && msg.type === 'stream_event') {
       const sdkEvent = msg.event as Record<string, unknown>;
       if (sdkEvent.type === 'system' && sdkEvent.subtype === 'auto_continue') {
         isAutoContinue = true;
+      } else if (
+        sdkEvent.type === 'system' &&
+        (sdkEvent.subtype === 'bgc_started' ||
+          sdkEvent.subtype === 'bgc_failed' ||
+          sdkEvent.subtype === 'compact_boundary' ||
+          sdkEvent.subtype === 'compact_started' ||
+          sdkEvent.subtype === 'compact_done')
+      ) {
+        cardId = bgcMap.get(msg.sessionId);
+        isBgcEvent = true;
       } else {
-        cardId = routeBgcEvent(msg.sessionId, sdkEvent);
+        console.log(`[orcd-router] non-BGC event for session ${msg.sessionId.slice(0, 8)}, skipping`);
       }
     }
-    if (cardId == null && (msg.type === 'session_exit' || msg.type === 'turn_complete' || isAutoContinue)) {
+    if (cardId == null && (isBgcEvent || msg.type === 'session_exit' || msg.type === 'turn_complete' || isAutoContinue)) {
       const card = await repo().findOneBy({ sessionId: msg.sessionId });
       if (card) {
         cardId = card.id;
@@ -168,6 +157,7 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
             card.updatedAt = new Date().toISOString();
             await repo().save(card);
             lastContextByCard.delete(cardId);
+            contextSavedAt.delete(cardId);
             bus.publish(`card:${cardId}:context`, { contextTokens: null, contextWindow: card.contextWindow });
             console.log(`[oc:${cardId}] ${sys.subtype}: context size unknown until the next usage report`);
           }

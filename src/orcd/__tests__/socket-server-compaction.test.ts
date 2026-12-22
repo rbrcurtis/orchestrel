@@ -195,8 +195,6 @@ describe('OrcdServer session lifecycle', () => {
       sessionId: session.id,
     });
 
-    // The switch lands (fields update synchronously when no runtime exists),
-    // then the prompt starts after it resolves.
     expect(session.model).toBe('other-model');
     await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledWith('continue', undefined, undefined));
   });
@@ -350,7 +348,7 @@ describe('OrcdServer background compaction', () => {
       .mockResolvedValueOnce(fresh as never);
     const applySpy = vi
       .spyOn(session, 'applyBgCompaction')
-      .mockReturnValueOnce(false) // a compaction landed after we prepared
+      .mockReturnValueOnce(false)
       .mockReturnValueOnce(true);
     vi.spyOn(session, 'isIdle').mockReturnValue(true);
 
@@ -390,16 +388,13 @@ describe('OrcdServer background compaction', () => {
       contextWindow: 200_000,
     };
 
-    // context_usage fires per streaming delta; a no-op must not retry at the same size.
     hook(usage);
     await new Promise((r) => setTimeout(r, 0));
     hook(usage);
     await new Promise((r) => setTimeout(r, 0));
     expect(prepSpy).toHaveBeenCalledTimes(1);
-    // A failed prepare must not announce a "Background compaction started" line.
     expect(written.some((w) => w.includes('bgc_started'))).toBe(false);
 
-    // A larger context means the branch changed, so one retry is due.
     session.lastContextTokens = 185_000;
     hook({ ...usage, contextTokens: 185_000 });
     await new Promise((r) => setTimeout(r, 0));
@@ -444,7 +439,6 @@ describe('OrcdServer background compaction', () => {
 
     await server['maybeStartBgc'](session);
 
-    // The UI holds its "compacting" state from bgc_started until a terminal event.
     expect(emitted.some((e) => e.includes('bgc_started'))).toBe(true);
     expect(emitted.some((e) => e.includes('bgc_failed') && e.includes('hit the token cap'))).toBe(true);
   });
@@ -458,15 +452,158 @@ describe('OrcdServer background compaction', () => {
     vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(result as never);
     const applySpy = vi.spyOn(session, 'applyBgCompaction').mockReturnValue(true);
     vi.spyOn(session, 'isIdle').mockReturnValue(false);
-    await server['maybeStartBgc'](session);
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
     expect(applySpy).not.toHaveBeenCalled();
+    expect(server['pendingApply'].has(session.id)).toBe(true);
+    expect(server['compacting'].has(session.id)).toBe(true);
     session['emitMappedPiEvent']({
       type: 'turn_end',
       message: { role: 'assistant', stopReason: 'stop' },
       toolResults: [],
     });
+    await bgc;
     expect(applySpy).toHaveBeenCalledWith(result);
     expect(server['pendingApply'].has(session.id)).toBe(false);
+    expect(server['compacting'].has(session.id)).toBe(false);
+  });
+
+  it('holds a prompt until a deferred apply lands at the next turn boundary', async () => {
+    const server = createServer();
+    const client = createClient();
+    const session = bgcSession('bgc-turn-hold');
+    session.summarizeThreshold = 0;
+    server.store.add(session);
+    server['attachLifecycleHooks'](session);
+    const result = { summary: 'S', firstKeptEntryId: 'e1', tokensBefore: 7, details: undefined };
+    vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(result as never);
+    vi.spyOn(session, 'applyBgCompaction').mockReturnValue(true);
+    vi.spyOn(session, 'isIdle').mockReturnValue(false);
+    const sendSpy = vi.spyOn(session, 'sendMessage').mockResolvedValue();
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
+    server['handleAction'](client as never, { action: 'message', sessionId: session.id, prompt: 'go' });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sendSpy).not.toHaveBeenCalled();
+    session['emitMappedPiEvent']({
+      type: 'turn_end',
+      message: { role: 'assistant', stopReason: 'stop' },
+      toolResults: [],
+    });
+    await bgc;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sendSpy).toHaveBeenCalledWith('go', undefined, undefined);
+  });
+
+  it('defers a pending apply past an errored turn end and applies it at run end', async () => {
+    const server = createServer();
+    const session = bgcSession('bgc-error-defer');
+    session.state = 'running';
+    server.store.add(session);
+    server['attachLifecycleHooks'](session);
+    const result = { summary: 'S', firstKeptEntryId: 'e1', tokensBefore: 7, details: undefined };
+    const prepSpy = vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(result as never);
+    const applySpy = vi.spyOn(session, 'applyBgCompaction').mockReturnValue(true);
+    vi.spyOn(session, 'isIdle').mockReturnValue(false);
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
+    session['emitMappedPiEvent']({
+      type: 'turn_end',
+      message: { role: 'assistant', stopReason: 'error' },
+      toolResults: [],
+    });
+    expect(applySpy).not.toHaveBeenCalled();
+    expect(server['pendingApply'].has(session.id)).toBe(true);
+    session.state = 'errored';
+    await session['runBeforeExitHooks']();
+    await bgc;
+    expect(applySpy).toHaveBeenCalledWith(result);
+    expect(prepSpy).toHaveBeenCalledTimes(1);
+    expect(server['pendingApply'].has(session.id)).toBe(false);
+  });
+
+  it('emits bgc_failed when a deferred apply is refused at turn end', async () => {
+    const server = createServer();
+    const session = bgcSession('bgc-turn-stale');
+    server.store.add(session);
+    server['attachLifecycleHooks'](session);
+    const result = { summary: 'S', firstKeptEntryId: 'e1', tokensBefore: 7, details: undefined };
+    vi.spyOn(session, 'prepareBgCompaction').mockImplementation(async (_signal, onStart) => {
+      onStart?.();
+      return result as never;
+    });
+    vi.spyOn(session, 'applyBgCompaction').mockReturnValue(false);
+    vi.spyOn(session, 'isIdle').mockReturnValue(false);
+    const emitted: string[] = [];
+    session.subscribe((m) => emitted.push(JSON.stringify(m)));
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
+    session['emitMappedPiEvent']({
+      type: 'turn_end',
+      message: { role: 'assistant', stopReason: 'stop' },
+      toolResults: [],
+    });
+    await bgc;
+    expect(emitted.some((e) => e.includes('bgc_failed') && e.includes('boundary moved'))).toBe(true);
+    expect(server['pendingApply'].has(session.id)).toBe(false);
+  });
+
+  it('clears pending apply and compaction state when a session closes', async () => {
+    const server = createServer();
+    const client = createClient();
+    const session = bgcSession('bgc-close');
+    server.store.add(session);
+    server['attachLifecycleHooks'](session);
+    const result = { summary: 'S', firstKeptEntryId: 'e1', tokensBefore: 7, details: undefined };
+    vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(result as never);
+    vi.spyOn(session, 'applyBgCompaction').mockReturnValue(true);
+    vi.spyOn(session, 'isIdle').mockReturnValue(false);
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(server['pendingApply'].has(session.id)).toBe(true);
+    server['handleAction'](client as never, { action: 'close', sessionId: session.id });
+    await bgc;
+    expect(server['pendingApply'].has(session.id)).toBe(false);
+    expect(server['compacting'].has(session.id)).toBe(false);
+    expect(server['heldPrompts'].has(session.id)).toBe(false);
+    expect(session.isDisposed()).toBe(true);
+  });
+
+  it('does not start a second BGC when a length stop splices at turn end', async () => {
+    const server = createServer();
+    const session = bgcSession('bgc-length-splice');
+    session.state = 'completed';
+    session.lastContextTokens = 238_000;
+    session.lastContextWindow = 240_000;
+    server.store.add(session);
+    server['attachLifecycleHooks'](session);
+    const result = { summary: 'S', firstKeptEntryId: 'e1', tokensBefore: 238_000, details: undefined };
+    const prepSpy = vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(result as never);
+    vi.spyOn(session, 'applyBgCompaction').mockImplementation(() => {
+      session.emitCompactBoundary();
+      return true;
+    });
+    const isIdleSpy = vi.spyOn(session, 'isIdle').mockReturnValue(false);
+    const sendSpy = vi.spyOn(session, 'sendMessage').mockResolvedValue();
+    const bgc = server['maybeStartBgc'](session);
+    await new Promise((r) => setTimeout(r, 0));
+    session['emitMappedPiEvent']({
+      type: 'turn_end',
+      message: { role: 'assistant', stopReason: 'length' },
+      toolResults: [],
+    });
+    await bgc;
+    isIdleSpy.mockReturnValue(true);
+    await session['finalizeExit'](session['runEpoch']);
+    expect(prepSpy).toHaveBeenCalledTimes(1);
+    expect(session.endedOnWindowExhaustion()).toBe(true);
+    await vi.waitFor(() =>
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.stringContaining('ran out of room in the context window'),
+        undefined,
+        expect.anything(),
+      ),
+    );
   });
 
   it('continues the task when a run died on the output cap with the window full', async () => {
@@ -517,7 +654,6 @@ describe('OrcdServer background compaction', () => {
     server['handleAction'](client as never, { action: 'message', sessionId: session.id, prompt: 'go' });
     await new Promise((r) => setTimeout(r, 0));
 
-    // 180k of 200k is past the 70% threshold, so the summary has to land first.
     expect(prepSpy).toHaveBeenCalled();
     expect(sendSpy).toHaveBeenCalledWith('go', undefined, undefined);
   });
@@ -548,7 +684,6 @@ describe('OrcdServer background compaction', () => {
 
     server['handleAction'](client as never, { action: 'message', sessionId: session.id, prompt: 'go' });
     await new Promise((r) => setTimeout(r, 0));
-    // The splice has not landed yet — the prompt must wait, not run pre-compact.
     expect(sendSpy).not.toHaveBeenCalled();
 
     release(result);
@@ -609,7 +744,6 @@ describe('OrcdServer background compaction', () => {
 
     await server['maybeStartBgc'](session);
 
-    // The splice is the retry opportunity: a system-authored continue turn follows.
     await vi.waitFor(() =>
       expect(sendSpy).toHaveBeenCalledWith(
         expect.stringContaining('ended with an error'),
@@ -617,8 +751,6 @@ describe('OrcdServer background compaction', () => {
         expect.objectContaining({ kind: 'system' }),
       ),
     );
-    // The BE is told before the run starts, so it can re-track the session the
-    // errored run's session_exit untracked and move the card back to running.
     expect(emitted.some((e) => e.includes('"subtype":"auto_continue"'))).toBe(true);
   });
 
@@ -644,7 +776,6 @@ describe('OrcdServer background compaction', () => {
     const server = createServer();
     const session = bgcSession('bgc-overflow');
     session.summarizeThreshold = 0.7;
-    // The overflowing request reported no usage, so the last known size sits under 0.7.
     session.lastContextTokens = 163_386;
     session.lastContextWindow = 240_000;
     session.state = 'errored';
@@ -666,9 +797,7 @@ describe('OrcdServer background compaction', () => {
     await session['runBeforeExitHooks']();
 
     expect(prepSpy).toHaveBeenCalled();
-    // The card gets the standard compaction line, never the raw 400.
     expect(emitted.some((e) => e.includes('"type":"error"'))).toBe(false);
-    // And the run resumes on its own once the splice lands.
     await vi.waitFor(() =>
       expect(sendSpy).toHaveBeenCalledWith(
         expect.stringContaining('ended with an error'),
@@ -689,7 +818,6 @@ describe('OrcdServer background compaction', () => {
     session['suppressedOverflowError'] = session['runError'];
     server.store.add(session);
     server['attachLifecycleHooks'](session);
-    // Nothing compactable: no splice lands, so the card must see the failure.
     vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(null as never);
     const emitted: string[] = [];
     session.subscribe((m) => emitted.push(JSON.stringify(m)));
@@ -726,7 +854,6 @@ describe('OrcdServer background compaction', () => {
     session['runError'] = 'maximum context length is 240000 tokens';
     server.store.add(session);
     server['attachLifecycleHooks'](session);
-    // Nothing compactable: the splice never lands, so the session stays errored.
     const prepSpy = vi.spyOn(session, 'prepareBgCompaction').mockResolvedValue(null as never);
 
     for (let i = 0; i < 5; i++) await session['runBeforeExitHooks']();
@@ -768,8 +895,6 @@ describe('OrcdServer background compaction', () => {
       release(result);
       await new Promise((r) => setTimeout(r, 0));
 
-      // The compaction settled and the held prompt dispatched — the entry must
-      // still be in the store for the turn and everything after it.
       expect(server.store.has('bgc-hydrate')).toBe(true);
       expect(sendSpy).toHaveBeenCalledWith('go', undefined, undefined);
     } finally {

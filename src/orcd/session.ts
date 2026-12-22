@@ -140,6 +140,7 @@ export class OrcdSession {
 
   private piSession: PiRuntimeSession | null = null;
   private disposePromise: Promise<void> | null = null;
+  private disposed = false;
   private initEmitted = false;
   private running = false;
   private runEpoch = 0;
@@ -147,6 +148,7 @@ export class OrcdSession {
   private runError: string | null = null;
   private lastStopReason: string | null = null;
   private windowExhausted = false;
+  compactedThisRun = false;
   private readonly turnEndHooks: Array<() => void> = [];
   /**
    * An overflow error held back from the UI while its run-end compaction is in flight.
@@ -315,6 +317,7 @@ export class OrcdSession {
   }
 
   private async getOrCreatePiSession(effort: string | undefined): Promise<PiRuntimeSession> {
+    if (this.disposed) throw new Error(`session ${this.id.slice(0, 8)} disposed`);
     if (this.piSession) return this.piSession;
 
     const session = await createPiRuntimeSession({
@@ -361,7 +364,11 @@ export class OrcdSession {
 
   private recordTurnStopReason(message: unknown): void {
     if (!this.isRecord(message) || message.role !== 'assistant') return;
-    if (typeof message.stopReason === 'string') this.lastStopReason = message.stopReason;
+    if (typeof message.stopReason === 'string') {
+      this.lastStopReason = message.stopReason;
+      this.windowExhausted =
+        message.stopReason === 'length' && this.contextSaturation() >= WINDOW_EXHAUSTION_RATIO;
+    }
   }
 
   private contextSaturation(): number {
@@ -372,9 +379,15 @@ export class OrcdSession {
 
   private emitMappedPiEvent(event: unknown): void {
     const contextEpoch = this.contextEpoch;
+    const stopReason =
+      this.isRecord(event) && this.isRecord(event.message) && typeof event.message.stopReason === 'string'
+        ? event.message.stopReason
+        : null;
     if (this.isRecord(event) && event.type === 'turn_end') {
       this.recordTurnStopReason(event.message);
-      for (const cb of this.turnEndHooks) cb();
+      if (stopReason !== 'error' && stopReason !== 'aborted') {
+        for (const cb of this.turnEndHooks) cb();
+      }
     }
     if (this.isRecord(event) && event.type === 'compaction_start') {
       if (event.reason === 'manual') this.emitCompactStarted();
@@ -473,6 +486,7 @@ export class OrcdSession {
     this.suppressedOverflowError = null;
     this.lastStopReason = null;
     this.windowExhausted = false;
+    this.compactedThisRun = false;
     try {
       const session = await this.getOrCreatePiSession(opts.effort);
       if (opts.effort) await session.setEffort(opts.effort);
@@ -589,6 +603,9 @@ export class OrcdSession {
     this.running = true;
     const epoch = ++this.runEpoch;
     this.exitFinalized = false;
+    this.lastStopReason = null;
+    this.windowExhausted = false;
+    this.compactedThisRun = false;
     const log = (msg: string) => console.log(`[orcd:${this.id.slice(0, 8)}] ${msg}`);
     try {
       const session = await this.getOrCreatePiSession(undefined);
@@ -631,7 +648,9 @@ export class OrcdSession {
     if (epoch !== this.runEpoch || this.exitFinalized) return;
     this.exitFinalized = true;
     this.running = false;
-    this.windowExhausted = this.lastStopReason === 'length' && this.contextSaturation() >= WINDOW_EXHAUSTION_RATIO;
+    this.windowExhausted =
+      this.windowExhausted ||
+      (this.lastStopReason === 'length' && this.contextSaturation() >= WINDOW_EXHAUSTION_RATIO);
     if (this.windowExhausted) {
       console.log(
         `[orcd:${this.id.slice(0, 8)}] run stopped on the output cap at ${this.contextSaturation().toFixed(2)} of the window; treating it as exhaustion`,
@@ -738,6 +757,7 @@ export class OrcdSession {
   async dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposePromise = (async () => {
+      this.disposed = true;
       await this.cancel();
       this.currentUnsubscribe?.();
       this.currentUnsubscribe = null;
@@ -752,6 +772,10 @@ export class OrcdSession {
   /** True when no turn is currently streaming — safe to splice a compaction. */
   isIdle(): boolean {
     return !this.running;
+  }
+
+  isDisposed(): boolean {
+    return this.disposed;
   }
 
   /** True when the live context is at or past this session's summarize threshold. */
@@ -863,6 +887,7 @@ export class OrcdSession {
   private forgetContextSize(): void {
     this.contextEpoch += 1;
     this.lastContextTokens = 0;
+    this.compactedThisRun = true;
   }
 
   /**

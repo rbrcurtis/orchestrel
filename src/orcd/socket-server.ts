@@ -10,6 +10,7 @@ import { isCompactCommand } from '../shared/slash-commands';
 import { readProviderFile, saveProviderFile, testProviderEndpoint } from './provider-config';
 import type { ProviderConfig } from './config';
 import { fileStager } from './file-staging';
+import type { CompactionResult } from '@earendil-works/pi-coding-agent';
 
 export interface OrcdListenConfig {
   listen: { host: string; port: number };
@@ -31,6 +32,12 @@ interface ClientState {
   authenticated: boolean;
 }
 
+interface PendingApply {
+  result: CompactionResult;
+  announced: boolean;
+  finish: () => void;
+}
+
 function sessionStillNeedsContinue(session: OrcdSession, reason: 'errored' | 'window-exhausted'): boolean {
   return reason === 'errored' ? session.state === 'errored' : session.endedOnWindowExhaustion();
 }
@@ -39,30 +46,12 @@ export class OrcdServer {
   private server: Server | null = null;
   private clients = new Set<ClientState>();
   readonly store = new SessionStore();
-  // Session ID → in-flight BGC promise. Keeping the promise (not just a flag) lets a
-  // prompt arriving mid-compact join it and hold until the splice has landed.
   private compacting = new Map<string, Promise<void>>();
-  private pendingApply = new Map<string, import('@earendil-works/pi-coding-agent').CompactionResult>();
-  // Context size at which a BGC attempt found nothing to compact. `context_usage`
-  // fires on every streaming delta, so without this a failing attempt retries
-  // hundreds of times per second while the context stays over threshold (severe on
-  // small-window models). A new size means the branch changed and a retry is due.
+  private pendingApply = new Map<string, PendingApply>();
   private bgcNoopTokens = new Map<string, number>();
-  // Overflow-forced compactions taken since this session last finished a clean run. A
-  // summarizer that cannot shrink the conversation enough would otherwise loop: error →
-  // compact → continue → error. Three attempts is well past the two a real overflow needs
-  // (the first splices, the continue turn either fits or compacts again).
   private overflowCompactions = new Map<string, number>();
-  // Prompts gated on an in-flight BGC. A rehydrated compact must not drop its
-  // session from the store while a held prompt is about to start a turn on it.
   private heldPrompts = new Map<string, number>();
 
-  /**
-   * Queue `dispatch` behind the session's in-flight compaction: it runs once the
-   * splice has landed (or the attempt failed), so the turn's first request sees
-   * the post-compaction context. The hold is counted so the rehydrated-compact
-   * cleanup can't remove the store entry mid-handoff.
-   */
   private holdPrompt(session: OrcdSession, dispatch: () => void): void {
     const sid = session.id;
     const gate = this.compacting.get(sid);
@@ -76,8 +65,20 @@ export class OrcdServer {
       const left = (this.heldPrompts.get(sid) ?? 1) - 1;
       if (left <= 0) this.heldPrompts.delete(sid);
       else this.heldPrompts.set(sid, left);
-      dispatch();
+      if (!session.isDisposed()) dispatch();
     });
+  }
+
+  private clearBgcState(sid: string): void {
+    this.bgcNoopTokens.delete(sid);
+    this.overflowCompactions.delete(sid);
+    this.heldPrompts.delete(sid);
+    this.compacting.delete(sid);
+    const pending = this.pendingApply.get(sid);
+    if (pending) {
+      this.pendingApply.delete(sid);
+      pending.finish();
+    }
   }
 
   constructor(
@@ -101,6 +102,7 @@ export class OrcdServer {
     for (const client of this.clients) client.socket.destroy();
     await Promise.all(
       this.store.values().map(async (session) => {
+        this.clearBgcState(session.id);
         await session.dispose().catch((err: unknown) => {
           console.error(`[orcd] failed to dispose session ${session.id.slice(0, 8)}:`, err);
         });
@@ -243,10 +245,6 @@ export class OrcdServer {
         const session = this.store.get(action.sessionId);
         const decision = session?.replayTranscript(action.cursor);
         if (decision?.type === 'replay') {
-          // The subscriber's cursor is still inside the replay window, so the events
-          // after it are all it needs. Send them down the normal event path and skip
-          // the snapshot: the client applies them to the replica that produced the
-          // cursor. Only a cursor orcd cannot replay falls back to a snapshot.
           for (const envelope of decision.events) {
             this.send(client, {
               type: 'stream_event',
@@ -403,10 +401,6 @@ export class OrcdServer {
           console.log(`[orcd] session ${existing.id.slice(0, 8)} follow-up exited (state=${existing.state})`);
         });
       const launch = (): void => {
-        // Self-heal a stale runtime: a card's provider/model may have changed
-        // while this session stayed resident (the UI can't hot-swap it alone).
-        // Switch before prompting so the turn runs the newly selected model;
-        // if the switch is unsupported, log and continue on the old model.
         if (existing.model !== action.model || existing.provider !== action.provider) {
           const cfg = this.providers[action.provider];
           if (cfg) {
@@ -447,8 +441,6 @@ export class OrcdServer {
       return;
     }
 
-    // Sync before the session is built: the prefs it injects come from the file this
-    // writes, so the first session on a node sees the backend's copy, not a stale one.
     this.syncPrefsFromBackend(action.preferences);
 
     const session = new OrcdSession({
@@ -468,7 +460,6 @@ export class OrcdServer {
     this.store.add(session);
     this.attachLifecycleHooks(session);
 
-    // Auto-subscribe the creating client
     const cb: SessionEventCallback = (msg) => this.send(client, msg);
     client.subscriptions.set(session.id, cb);
     session.subscribe(cb);
@@ -489,10 +480,6 @@ export class OrcdServer {
       });
   }
 
-  // Re-arm a session's scheduled jobs after an orcd restart without running a
-  // turn. If the session is already resident (and thus already armed), just
-  // re-confirm it to the caller. Otherwise resume it and hold it open via
-  // OrcdSession.warm() until its scheduled jobs fire.
   private handleWarm(client: ClientState, action: OrcdAction & { action: 'warm' }): void {
     const existing = this.store.get(action.sessionId);
     if (existing) {
@@ -508,8 +495,6 @@ export class OrcdServer {
       return;
     }
 
-    // Warm carries no author (scheduled jobs, no human in front of it) — the
-    // node default's prefs, so a resumed session re-arms with the same prefs.
     const session = new OrcdSession({
       cwd: action.cwd,
       model: action.model,
@@ -545,17 +530,12 @@ export class OrcdServer {
       return;
     }
 
-    // Ensure client is subscribed
     if (!client.subscriptions.has(session.id)) {
       const cb: SessionEventCallback = (msg) => this.send(client, msg);
       client.subscriptions.set(session.id, cb);
       session.subscribe(cb);
     }
 
-    // `/compact` (and other Pi TUI slash commands) are not interpreted on the
-    // headless SDK path — without this they reach the model as literal prompt
-    // text. Both this command and the UI context wheel drive the background
-    // compactor; Pi's own compactor is off for these sessions (see pi-runtime).
     if (isCompactCommand(action.prompt)) {
       console.log(`[orcd:${session.id.slice(0, 8)}] /compact command detected → background compaction`);
       void this.maybeStartBgc(session);
@@ -568,10 +548,6 @@ export class OrcdServer {
       return;
     }
 
-    // Pi's compactor used to be the within-run safety net. With it disabled BGC is
-    // the only compactor, so a run must not start over the threshold — it would
-    // walk into the model's window mid-run and every request from there would be
-    // rejected. The session is idle here, so this splice lands immediately.
     const send = (): void => {
       void session.sendMessage(action.prompt, action.effort, action.author).finally(() => {
         console.log(`[orcd] session ${session.id.slice(0, 8)} follow-up exited (state=${session.state})`);
@@ -671,7 +647,7 @@ export class OrcdServer {
       return;
     }
     this.store.remove(action.sessionId);
-    this.bgcNoopTokens.delete(action.sessionId);
+    this.clearBgcState(session.id);
     session.dispose().catch((err: unknown) => {
       console.error(`[orcd] close error for session ${action.sessionId.slice(0, 8)}:`, err);
     });
@@ -683,11 +659,11 @@ export class OrcdServer {
   ): Promise<void> {
     try {
       const session = this.store.get(action.sessionId);
+      const sid = session?.id ?? action.sessionId;
+      this.clearBgcState(sid);
+      if (action.sessionId !== sid) this.clearBgcState(action.sessionId);
       if (session) {
         this.store.remove(action.sessionId);
-        this.bgcNoopTokens.delete(action.sessionId);
-        this.overflowCompactions.delete(action.sessionId);
-        this.pendingApply.delete(action.sessionId);
         await session.dispose();
       }
       const { deletePiSessionFiles } = await import('../lib/pi-session-history');
@@ -733,15 +709,11 @@ export class OrcdServer {
     }
     const run = this.maybeStartBgc(session);
     void run.finally(() => {
-      // A prompt gated on this compaction is about to start a turn — never drop a
-      // session that still has held prompts, and never one that stopped being idle.
       if (hydrated && session.isIdle() && !(this.heldPrompts.get(session.id) ?? 0)) {
         this.store.remove(session.id);
       }
     });
   }
-
-  // ── Worktree / path actions ────────────────────────────────────────────────
 
   private async handleWorktreePrepare(
     client: ClientState,
@@ -826,8 +798,6 @@ export class OrcdServer {
     }
   }
 
-  // ── Background compaction ───────────────────────────────────────────────
-
   /**
    * System prompt that resumes a turn whose last run ended 'errored'. Sent only
    * right after a BGC splice: the compaction is what makes the retry viable for
@@ -869,16 +839,6 @@ export class OrcdServer {
     return true;
   }
 
-  /**
-   * Start a background compaction, or join the one already in flight for this
-   * session. The returned promise settles when the attempt is done (splice
-   * applied, deferred to run-end, or failed), so callers can hold a prompt
-   * until a mid-flight compact is safe to dispatch on.
-   *
-   * Summarizing runs off-band and is parallel-safe; the splice waits for idle and
-   * is deferred to the next run-end (onBeforeExit) otherwise — the agent message
-   * array is never mutated mid-run.
-   */
   private maybeStartBgc(session: OrcdSession): Promise<void> {
     const sid = session.id;
     const inFlight = this.compacting.get(sid);
@@ -886,33 +846,29 @@ export class OrcdServer {
       console.log(`[orcd:${sid.slice(0, 8)}:bgc] already in flight; joining`);
       return inFlight;
     }
-    if (this.pendingApply.has(sid)) {
-      console.log(`[orcd:${sid.slice(0, 8)}:bgc] splice pending apply, ignoring`);
-      return Promise.resolve();
-    }
     const run = this.compact(session);
     this.compacting.set(sid, run);
-    void run.finally(() => this.compacting.delete(sid));
+    void run.finally(() => {
+      if (this.compacting.get(sid) === run) this.compacting.delete(sid);
+    });
     return run;
   }
 
-  /** The BGC attempt itself. Guarding/in-flight tracking lives in maybeStartBgc. */
   private async compact(session: OrcdSession): Promise<void> {
     const sid = session.id;
-    // Cancellation is not wired yet; summarization is short-lived.
     const signal = new AbortController().signal;
-    // Only an attempt that announced itself needs a terminal event: the UI holds its
-    // "compacting" state from bgc_started until compact_boundary.
     let announced = false;
     try {
       const tokens = session.lastContextTokens;
-      // Announce the job only once a compactable range is confirmed, so a failed
-      // prepare never emits a "Background compaction started" line.
-      let result = await session.prepareBgCompaction(signal, () => {
+      const prepared = await session.prepareBgCompaction(signal, () => {
         announced = true;
         session.emitBgcStarted();
       });
-      if (!result) {
+      if (session.isDisposed()) {
+        console.log(`[orcd:${sid.slice(0, 8)}:bgc] session disposed; dropping summary`);
+        return;
+      }
+      if (!prepared) {
         this.bgcNoopTokens.set(sid, tokens);
         console.log(
           `[orcd:${sid.slice(0, 8)}:bgc] nothing to compact (tokens=${tokens}); suppressing retries at this size`,
@@ -920,39 +876,35 @@ export class OrcdServer {
         return;
       }
       this.bgcNoopTokens.delete(sid);
-      // Log the summary size every time: the summarizer is asked to stay under a token
-      // budget, so the journal is where a summary that is creeping back up shows itself.
-      const size = `chars=${result.summary.length} ~${Math.round(result.summary.length / 4)}t`;
+      const size = `chars=${prepared.summary.length} ~${Math.round(prepared.summary.length / 4)}t`;
       if (!session.isIdle()) {
-        this.pendingApply.set(sid, result);
         console.log(`[orcd:${sid.slice(0, 8)}:bgc] summary ready (${size}); deferring splice to next turn end`);
+        await new Promise<void>((resolve) => {
+          this.pendingApply.set(sid, { result: prepared, announced, finish: resolve });
+        });
         return;
       }
       console.log(`[orcd:${sid.slice(0, 8)}:bgc] summary ready (${size}); applying now`);
-      if (!this.applyBgcResult(session, result)) {
-        // A compaction that landed while we summarized moved the boundary past our
-        // cut, so the splice was refused. Re-derive it from the new boundary once; a
-        // second refusal means the branch is churning — hold this size and let the
-        // next threshold hit (or prompt) try again.
-        result = await session.prepareBgCompaction(signal);
-        if (!result || !this.applyBgcResult(session, result)) {
+      if (!this.applyBgcResult(session, prepared)) {
+        const retried = await session.prepareBgCompaction(signal);
+        if (session.isDisposed()) {
+          console.log(`[orcd:${sid.slice(0, 8)}:bgc] session disposed; dropping summary`);
+          return;
+        }
+        if (!retried || !this.applyBgcResult(session, retried)) {
           this.bgcNoopTokens.set(sid, session.lastContextTokens);
           this.failBgc(session, announced, 'the compaction boundary moved while the summary was generated');
         }
       }
     } catch (err) {
       console.error(`[orcd:${sid.slice(0, 8)}:bgc] failed:`, err instanceof Error ? err.message : String(err));
-      // Hold the failing size too: a summarizer that errors would otherwise be
-      // re-hit on every streaming delta until the context changes.
-      this.bgcNoopTokens.set(sid, session.lastContextTokens);
-      this.failBgc(session, announced, err instanceof Error ? err.message : String(err));
+      if (!session.isDisposed()) {
+        this.bgcNoopTokens.set(sid, session.lastContextTokens);
+        this.failBgc(session, announced, err instanceof Error ? err.message : String(err));
+      }
     }
   }
 
-  /**
-   * Close out an announced BGC attempt that produced no splice. Silently leaving it open is
-   * what makes a failed compaction look like a running one in the UI.
-   */
   private failBgc(session: OrcdSession, announced: boolean, reason: string): void {
     if (announced) {
       console.log(`[orcd:${session.id.slice(0, 8)}:bgc] failed: ${reason}`);
@@ -960,11 +912,7 @@ export class OrcdServer {
     }
   }
 
-  /** Splice a prepared compaction; false when a newer compaction already moved its cut. */
-  private applyBgcResult(
-    session: OrcdSession,
-    result: import('@earendil-works/pi-coding-agent').CompactionResult,
-  ): boolean {
+  private applyBgcResult(session: OrcdSession, result: CompactionResult): boolean {
     if (!session.applyBgCompaction(result)) {
       console.log(
         `[orcd:${session.id.slice(0, 8)}:bgc] stale cut (a compaction landed after we prepared); re-deriving`,
@@ -976,13 +924,6 @@ export class OrcdServer {
     return true;
   }
 
-  /**
-   * If the last run ended 'errored', the splice that just landed is the retry
-   * opportunity nobody will take: kick a system-authored continue turn. Deferred
-   * by a macrotask so a run-end splice (called from the onBeforeExit hook inside
-   * finalizeExit) still delivers the errored run's session_exit before the new
-   * run's epoch takes over.
-   */
   private maybeContinueErrored(session: OrcdSession): void {
     const reason =
       session.state === 'errored' ? 'errored' : session.endedOnWindowExhaustion() ? 'window-exhausted' : null;
@@ -991,13 +932,8 @@ export class OrcdServer {
     const sid = session.id.slice(0, 8);
     console.log(`[orcd:${sid}:bgc] last run ended ${reason}; scheduling continue turn after compaction`);
     setTimeout(() => {
-      // A human/BE prompt may have landed in the gap; the running check and the
-      // run()-level overlap guard both make that race a no-op here.
       // oxlint-disable-next-line orchestrel/log-before-early-return -- the scheduling log above covers the entered path
       if (!sessionStillNeedsContinue(session, reason) || !session.isIdle()) return;
-      // Tell the backend before the run starts: the ended run's session_exit
-      // untracked the session, so its early stream events would otherwise be
-      // dropped and the card would sit in review while the agent works.
       session.emitAutoContinue();
       session
         .sendMessage(
@@ -1014,8 +950,6 @@ export class OrcdServer {
     }, 0);
   }
 
-  // ── Session lifecycle hooks (called from handleCreate) ──────────────────
-
   private attachLifecycleHooks(session: OrcdSession): void {
     const sid = session.id;
 
@@ -1023,38 +957,43 @@ export class OrcdServer {
       const pending = this.pendingApply.get(sid);
       if (pending) {
         this.pendingApply.delete(sid);
-        this.applyBgcResult(session, pending);
+        if (!this.applyBgcResult(session, pending.result)) {
+          this.failBgc(session, pending.announced, 'the compaction boundary moved while the summary was generated');
+        }
+        pending.finish();
       }
     });
 
-    // onBeforeExit hooks are persistent (fire on every run-end), so register the
-    // deferred-splice apply once per session and make it one-shot via pendingApply.
     session.onBeforeExit(async () => {
-      // A new run starts from a fresh turn, so let the next threshold hit try again.
+      if (session.isDisposed()) {
+        console.log(`[orcd:${sid.slice(0, 8)}:bgc] session disposed; skipping run-end compaction`);
+        return;
+      }
       this.bgcNoopTokens.delete(sid);
-      // Only an errored run needs the overflow allowance; a clean one proves the
-      // conversation fits again, so the next overflow starts from a full cap.
       if (session.state !== 'errored') this.overflowCompactions.delete(sid);
+      const inFlight = this.compacting.get(sid);
       const pending = this.pendingApply.get(sid);
-      this.pendingApply.delete(sid);
-      // No pending splice, or the pending one was refused because a compaction landed
-      // after we prepared it — either way re-derive one from the boundary this run
-      // just left. BGC is the only compactor now, so no run may end above the
-      // threshold without a splice: otherwise the next turn starts past the window.
-      if (!pending || !this.applyBgcResult(session, pending)) {
+      if (pending) this.pendingApply.delete(sid);
+      let applied = false;
+      if (pending) {
+        applied = this.applyBgcResult(session, pending.result);
+        if (!applied) {
+          this.failBgc(session, pending.announced, 'the compaction boundary moved while the summary was generated');
+        }
+        pending.finish();
+      }
+      if (!applied) {
+        if (pending && inFlight) await inFlight;
         if (session.needsCompaction()) {
           console.log(`[orcd:${sid.slice(0, 8)}:bgc] over threshold at run end; compacting`);
           await this.maybeStartBgc(session);
-        } else if (session.needsOverflowCompaction() && this.takeOverflowCompaction(sid)) {
-          // The failed request never reported usage, so the threshold above cannot see
-          // this overflow: compact on the error itself, then continue the task.
+        } else if (session.needsOverflowCompaction() && !session.compactedThisRun && this.takeOverflowCompaction(sid)) {
           console.log(`[orcd:${sid.slice(0, 8)}:bgc] request overflowed the context window at run end; compacting`);
           await this.maybeStartBgc(session);
+        } else if (session.compactedThisRun && session.endedOnWindowExhaustion()) {
+          this.maybeContinueErrored(session);
         }
-        // An overflow error is held back from the UI while recovery has a chance. If no
-        // splice landed (nothing to compact, summarizer failure, retry cap) the card has
-        // to see why the turn died; a no-op for every other run end.
-        if (!this.pendingApply.has(sid) && session.lastContextTokens !== 0) {
+        if (session.lastContextTokens !== 0) {
           session.emitSuppressedOverflowError();
         }
       }
@@ -1066,7 +1005,6 @@ export class OrcdServer {
           session.summarizeThreshold > 0 &&
           msg.contextWindow > 0 &&
           !this.compacting.has(sid) &&
-          !this.pendingApply.has(sid) &&
           this.bgcNoopTokens.get(sid) !== msg.contextTokens &&
           msg.contextTokens / msg.contextWindow >= session.summarizeThreshold
         ) {

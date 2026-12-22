@@ -596,6 +596,44 @@ describe('orcd message router', () => {
     expect(ctxSpy).toHaveBeenCalledWith({ contextTokens: null, contextWindow: 200000 });
   });
 
+  it('persists the first context report after a compaction even inside the throttle window', async () => {
+    const { initOrcdRouter, trackSession } = await import('./card-sessions');
+    initOrcdRouter(mockClient as never, bus);
+    trackSession(42, 'sess-abc');
+
+    handler!({ type: 'context_usage', sessionId: 'sess-abc', contextTokens: 150000, contextWindow: 200000 });
+    await new Promise((r) => setTimeout(r, 10));
+    handler!({
+      type: 'stream_event',
+      sessionId: 'sess-abc',
+      eventIndex: 0,
+      event: { type: 'system', subtype: 'compact_boundary', session_id: 'sess-abc' },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    mockRepo.save.mockClear();
+    handler!({ type: 'context_usage', sessionId: 'sess-abc', contextTokens: 20000, contextWindow: 200000 });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(mockCards[0].contextTokens).toBe(20000);
+    expect(mockRepo.save).toHaveBeenCalled();
+  });
+
+  it('routes compact_boundary by session id when the session is not mapped', async () => {
+    const { initOrcdRouter } = await import('./card-sessions');
+    initOrcdRouter(mockClient as never, bus);
+    mockCards[0].contextTokens = 50000;
+
+    await handler!({
+      type: 'stream_event',
+      sessionId: 'sess-abc',
+      eventIndex: 0,
+      event: { type: 'system', subtype: 'compact_boundary', session_id: 'sess-abc' },
+    });
+
+    expect(mockCards[0].contextTokens).toBe(0);
+    expect(mockRepo.save).toHaveBeenCalled();
+  });
+
   it('routes context_usage to card:N:context bus topic', async () => {
     const { initOrcdRouter, trackSession } = await import('./card-sessions');
     initOrcdRouter(mockClient as never, bus);

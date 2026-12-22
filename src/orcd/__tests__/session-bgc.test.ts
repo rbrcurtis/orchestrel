@@ -192,6 +192,15 @@ describe('OrcdSession window exhaustion', () => {
     expect(s.needsOverflowCompaction()).toBe(false);
   });
 
+  it('latches window exhaustion when a turn-end splice clears the context size', async () => {
+    const s = exhaustedSession('exhaust-splice', 238_000, 240_000);
+    s.onTurnEnd(() => s.emitCompactBoundary());
+    await endRunWithStopReason(s, 'length');
+    expect(s.lastContextTokens).toBe(0);
+    expect(s.endedOnWindowExhaustion()).toBe(true);
+    expect(s.needsOverflowCompaction()).toBe(true);
+  });
+
   it('does not treat a clean stop at the window edge as an overflow', async () => {
     const s = exhaustedSession('exhaust-clean', 238_000, 240_000);
     await endRunWithStopReason(s, 'stop');
