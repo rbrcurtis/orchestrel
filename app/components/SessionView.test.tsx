@@ -16,6 +16,7 @@ const sessionStore = {
   removeViewer: vi.fn(),
   refreshCard: vi.fn(),
   sendMessage: vi.fn(),
+  rewindLastUser: vi.fn(),
   stopSession: vi.fn(),
   getUserEchoSeq: vi.fn(() => 0),
   isDataPending: vi.fn(() => false),
@@ -70,13 +71,24 @@ vi.mock('./LazyTranscript', () => ({
   LazyTranscript: ({
     conversation,
     scrollToBottomSeq,
+    editableUserIndex,
+    onEditLastUser,
   }: {
     conversation: Array<{ kind: string; content?: string }>;
     scrollToBottomSeq?: number;
+    editableUserIndex?: number;
+    onEditLastUser?: () => void;
   }) => (
-    <div data-testid="conversation" data-scroll-seq={scrollToBottomSeq ?? 0}>
-      {conversation.map((entry) => (entry.kind === 'user' ? entry.content : '')).join('\n')}
-    </div>
+    <>
+      <div data-testid="conversation" data-scroll-seq={scrollToBottomSeq ?? 0}>
+        {conversation.map((entry) => (entry.kind === 'user' ? entry.content : '')).join('\n')}
+      </div>
+      {editableUserIndex != null && editableUserIndex >= 0 && (
+        <button type="button" onClick={onEditLastUser}>
+          Edit last user
+        </button>
+      )}
+    </>
   ),
 }));
 
@@ -262,6 +274,84 @@ describe('SessionView initial prompt', () => {
     const text = screen.getByTestId('conversation').textContent ?? '';
     expect(text.match(/Build the project launchpad/g)).toHaveLength(1);
     expect(text).toContain('Follow up prompt');
+  });
+});
+
+describe('SessionView last user message editing', () => {
+  it('rewinds the last user turn, prefills the prompt, and sends without touching the card description', async () => {
+    setDefaultState({
+      card: { description: 'Initial prompt' },
+      session: {
+        active: true,
+        status: 'running',
+        transcript: {
+          conversation: [
+            { kind: 'user', content: 'Initial prompt', entryId: 'entry-1' },
+            { kind: 'user', content: 'Follow up prompt', entryId: 'entry-2' },
+          ],
+          subagents: new Map(),
+          historyLoaded: true,
+        },
+      },
+    });
+    sessionStore.rewindLastUser.mockResolvedValue(undefined);
+    sessionStore.sendMessage.mockResolvedValue(undefined);
+
+    renderSessionView();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit last user' }));
+
+    await waitFor(() => {
+      expect(sessionStore.rewindLastUser).toHaveBeenCalledWith(1011, {
+        entryId: 'entry-2',
+        text: 'Follow up prompt',
+      });
+    });
+    const textarea = screen.getByPlaceholderText('Send a follow-up message...') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('Follow up prompt');
+
+    fireEvent.change(textarea, { target: { value: 'Edited follow up' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(sessionStore.sendMessage).toHaveBeenCalledWith(1011, 'Edited follow up', undefined);
+    });
+    expect(cardStore.updateCard).not.toHaveBeenCalled();
+  });
+
+  it('rewinds all turns and updates the card description when editing the initial prompt', async () => {
+    setDefaultState({
+      card: { description: 'Initial prompt' },
+      session: {
+        active: true,
+        status: 'running',
+        transcript: {
+          conversation: [{ kind: 'system', subtype: 'init' }],
+          subagents: new Map(),
+          historyLoaded: true,
+        },
+      },
+    });
+    sessionStore.rewindLastUser.mockResolvedValue(undefined);
+    sessionStore.sendMessage.mockResolvedValue(undefined);
+    cardStore.updateCard.mockResolvedValue(undefined);
+
+    renderSessionView();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit last user' }));
+
+    await waitFor(() => {
+      expect(sessionStore.rewindLastUser).toHaveBeenCalledWith(1011, { initial: true });
+    });
+    const textarea = screen.getByPlaceholderText('Send a follow-up message...') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('Initial prompt');
+    fireEvent.change(textarea, { target: { value: 'New initial prompt' } });
+    fireEvent.keyDown(textarea, { key: 'Enter' });
+
+    await waitFor(() => {
+      expect(cardStore.updateCard).toHaveBeenCalledWith({ id: 1011, description: 'New initial prompt' });
+      expect(sessionStore.sendMessage).toHaveBeenCalledWith(1011, 'New initial prompt', undefined);
+    });
   });
 });
 

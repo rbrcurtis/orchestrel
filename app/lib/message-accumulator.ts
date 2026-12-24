@@ -63,7 +63,7 @@ export type ConversationEntry =
   /** Divider above a user prompt: when that turn began. Derived for display. */
   | { kind: 'turn_started'; timestamp?: number }
   | { kind: 'result'; data: TurnResult; timestamp?: number }
-  | { kind: 'user'; content: string; optimistic?: boolean; timestamp?: number }
+  | { kind: 'user'; content: string; optimistic?: boolean; entryId?: string; timestamp?: number }
   | { kind: 'system'; subtype: string; model?: string; timestamp?: number }
   | { kind: 'error'; message: string; timestamp?: number }
   | { kind: 'compact'; label?: string; timestamp?: number };
@@ -176,10 +176,12 @@ export class MessageAccumulator {
     switch (msg.type) {
       case 'user': {
         const timestamp = normalizeTimestamp(msg.timestamp);
+        const separator = msg.uuid.indexOf(':');
+        const entryId = separator > 0 ? msg.uuid.slice(0, separator) : undefined;
         const { content } = msg.message;
         if (typeof content === 'string') {
           this.finalizePendingHistoryTurn();
-          this.conversation.push({ kind: 'user', content: displayUserContent(content), timestamp });
+          this.conversation.push({ kind: 'user', content: displayUserContent(content), entryId, timestamp });
         } else if (Array.isArray(content)) {
           for (const block of content) {
             if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') {
@@ -192,7 +194,7 @@ export class MessageAccumulator {
             .join('\n');
           if (text) {
             this.finalizePendingHistoryTurn();
-            this.conversation.push({ kind: 'user', content: displayUserContent(text), timestamp });
+            this.conversation.push({ kind: 'user', content: displayUserContent(text), entryId, timestamp });
           }
         }
         break;

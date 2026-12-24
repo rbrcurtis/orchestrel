@@ -69,10 +69,16 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
     let cardId = sessionCardMap.get(msg.sessionId);
     let isAutoContinue = false;
     let isBgcEvent = false;
+    let isTranscriptSettle = false;
     if (cardId == null && msg.type === 'stream_event') {
       const sdkEvent = msg.event as Record<string, unknown>;
       if (sdkEvent.type === 'system' && sdkEvent.subtype === 'auto_continue') {
         isAutoContinue = true;
+      } else if (
+        sdkEvent.type === 'transcript_event' &&
+        (sdkEvent.envelope as { event?: { type?: string } } | undefined)?.event?.type === 'baseline_replaced'
+      ) {
+        isTranscriptSettle = true;
       } else if (
         sdkEvent.type === 'system' &&
         (sdkEvent.subtype === 'bgc_started' ||
@@ -87,7 +93,10 @@ export function initOrcdRouter(client: OrcdClient, bus: MessageBus = messageBus)
         console.log(`[orcd-router] non-BGC event for session ${msg.sessionId.slice(0, 8)}, skipping`);
       }
     }
-    if (cardId == null && (isBgcEvent || msg.type === 'session_exit' || msg.type === 'turn_complete' || isAutoContinue)) {
+    if (
+      cardId == null &&
+      (isBgcEvent || isTranscriptSettle || msg.type === 'session_exit' || msg.type === 'turn_complete' || isAutoContinue)
+    ) {
       const card = await repo().findOneBy({ sessionId: msg.sessionId });
       if (card) {
         cardId = card.id;

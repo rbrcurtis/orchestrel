@@ -133,6 +133,19 @@ export interface DeleteSessionAction {
   requestId?: string;
 }
 
+export interface RewindTarget {
+  entryId?: string;
+  text?: string;
+  initial?: boolean;
+}
+
+export interface RewindLastUserAction extends RewindTarget {
+  action: 'rewind_last_user';
+  sessionId: string;
+  cwd: string;
+  requestId?: string;
+}
+
 export interface CompactAction {
   action: 'compact';
   sessionId: string;
@@ -251,6 +264,7 @@ export type OrcdAction =
   | CloseAction
   | DeleteSessionAction
   | CompactAction
+  | RewindLastUserAction
   | HelloAction
   | CapabilitiesAction
   | GetProvidersAction

@@ -59,21 +59,39 @@ export const SessionView = observer(function SessionView({
   const firstUserEntry = conversation.find((entry) => entry.kind === 'user');
   const historyStartsWithPrompt = firstUserEntry?.content.trim() === initialPrompt;
   const cardCreatedAt = card?.createdAt;
+  const [editingInitialPrompt, setEditingInitialPrompt] = useState(false);
+  const syntheticInitialPrompt = !!initialPrompt && !historyStartsWithPrompt;
   const visibleConversation = useMemo(
-    () =>
-      initialPrompt && !historyStartsWithPrompt
-        ? [
-            {
-              kind: 'user' as const,
-              content: initialPrompt,
-              timestamp: cardCreatedAt ? new Date(cardCreatedAt).getTime() : undefined,
-            },
-            ...conversation,
-          ]
-        : conversation,
-    [initialPrompt, historyStartsWithPrompt, conversation, cardCreatedAt],
+    () => {
+      const entries: ConversationEntry[] = [];
+      if (syntheticInitialPrompt && !editingInitialPrompt) {
+        entries.push({
+          kind: 'user',
+          content: initialPrompt,
+          timestamp: cardCreatedAt ? new Date(cardCreatedAt).getTime() : undefined,
+        });
+      }
+      entries.push(...conversation);
+      return entries;
+    },
+    [syntheticInitialPrompt, editingInitialPrompt, initialPrompt, conversation, cardCreatedAt],
   );
   const transcriptConversation = useMemo(() => withTurnDividers(visibleConversation), [visibleConversation]);
+  const lastUserIndex = useMemo(() => {
+    for (let i = visibleConversation.length - 1; i >= 0; i--) {
+      if (visibleConversation[i]?.kind === 'user') return i;
+    }
+    return -1;
+  }, [visibleConversation]);
+  const lastUserEntry = lastUserIndex >= 0 ? visibleConversation[lastUserIndex] : undefined;
+  const syntheticTarget = syntheticInitialPrompt && lastUserIndex === 0;
+  const editableUserIndex = useMemo(() => {
+    if (!lastUserEntry) return -1;
+    for (let i = transcriptConversation.length - 1; i >= 0; i--) {
+      if (transcriptConversation[i] === lastUserEntry) return i;
+    }
+    return -1;
+  }, [transcriptConversation, lastUserEntry]);
   const sessionStart = transcript?.sessionStart;
   const hasInitRecord = conversation.some((entry) => entry.kind === 'system' && entry.subtype === 'init');
   const sessionStartTime = formatEntryTime(sessionStart?.timestamp);
@@ -108,6 +126,8 @@ export const SessionView = observer(function SessionView({
   const [showScrollBtn, setShowScrollBtn] = useState(false);
   const [scrollToBottomSeq, setScrollToBottomSeq] = useState(0);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const [promptPrefill, setPromptPrefill] = useState<{ text: string } | null>(null);
+  const pendingRewind = useRef<Promise<void> | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
 
@@ -177,6 +197,9 @@ export const SessionView = observer(function SessionView({
     pendingBaseline.current = null;
     setCompacted(false);
     prevConvLen.current = 0;
+    setEditingInitialPrompt(false);
+    setPromptPrefill(null);
+    pendingRewind.current = null;
   }, [cardId]);
 
   useEffect(() => {
@@ -215,19 +238,57 @@ export const SessionView = observer(function SessionView({
   const contextPercent =
     contextTokens !== null && contextWindow !== null ? Math.min(100, (contextTokens / contextWindow) * 100) : null;
 
+  function handleEditLastUser() {
+    if (!lastUserEntry || lastUserEntry.kind !== 'user') return;
+    const initial = syntheticTarget || lastUserEntry.content.trim() === initialPrompt;
+    setSendError(null);
+    setEditingInitialPrompt(initial);
+    setPromptPrefill({ text: lastUserEntry.content });
+    const target = syntheticTarget
+      ? { initial: true }
+      : { entryId: lastUserEntry.entryId, text: lastUserEntry.content };
+    const pending = sessionStore.rewindLastUser(cardId, target);
+    pendingRewind.current = pending;
+    void pending.catch((err: unknown) => {
+      pendingRewind.current = null;
+      setEditingInitialPrompt(false);
+      setSendError(err instanceof Error ? err.message : String(err));
+    });
+  }
+
   async function handleSend(message: string, files?: FileRef[]) {
     setSendError(null);
     setScrollToBottomSeq((n) => n + 1);
+    const rewind = pendingRewind.current;
+    if (rewind) {
+      try {
+        await rewind;
+      } catch {
+        return false;
+      }
+      pendingRewind.current = null;
+    }
     const { text, action } = parseAppCommands(message);
     const prompt = action !== 'delete' && action !== 'sleep' && (text.trim().length > 0 || (files?.length ?? 0) > 0);
+    if (editingInitialPrompt) {
+      setSendPending(true);
+      try {
+        await cardStore.updateCard({ id: cardId, description: message });
+      } catch (err) {
+        setSendError(err instanceof Error ? err.message : String(err));
+        setSendPending(false);
+        return false;
+      }
+    }
     pendingBaseline.current = {
       echoSeq: sessionStore.getUserEchoSeq(cardId),
-      cardUpdatedAt: card?.updatedAt ?? null,
+      cardUpdatedAt: cardStore.getCard(cardId)?.updatedAt ?? null,
       prompt,
     };
     setSendPending(true);
     try {
       await sessionStore.sendMessage(cardId, message, files);
+      setEditingInitialPrompt(false);
       return true;
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
@@ -311,6 +372,8 @@ export const SessionView = observer(function SessionView({
         showScrollButton={showScrollBtn}
         onShowScrollButtonChange={handleShowScrollButtonChange}
         scrollToBottomSeq={scrollToBottomSeq}
+        editableUserIndex={editableUserIndex}
+        onEditLastUser={handleEditLastUser}
       />
 
       {/* Status bar — above prompt input */}
@@ -441,6 +504,7 @@ export const SessionView = observer(function SessionView({
         contextPercent={contextPercent}
         compacted={compacted}
         textareaRef={textareaRef}
+        prefill={promptPrefill}
         keepFocusAfterSend={keepFocusAfterSend}
       />
     </div>
@@ -503,6 +567,7 @@ function PromptInput({
   contextPercent,
   compacted,
   textareaRef,
+  prefill,
   keepFocusAfterSend = false,
 }: {
   cardId: number;
@@ -517,6 +582,7 @@ function PromptInput({
   contextPercent: number | null;
   compacted: boolean;
   textareaRef?: React.RefObject<HTMLTextAreaElement | null>;
+  prefill?: { text: string } | null;
   keepFocusAfterSend?: boolean;
 }) {
   const storageKey = `prompt-draft-${cardId}`;
@@ -543,6 +609,17 @@ function PromptInput({
       /* localStorage unavailable */
     }
   }
+
+  useEffect(() => {
+    if (!prefill) return;
+    updateText(prefill.text);
+    const ta = ref.current;
+    if (!ta) return;
+    requestAnimationFrame(() => {
+      ta.focus();
+      ta.selectionStart = ta.selectionEnd = prefill.text.length;
+    });
+  }, [prefill]);
 
   useEffect(() => {
     let stored = '';

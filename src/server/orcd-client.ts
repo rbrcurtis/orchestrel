@@ -1,5 +1,5 @@
 import { createConnection, type Socket } from 'net';
-import type { OrcdAction, OrcdMessage } from '../shared/orcd-protocol';
+import type { OrcdAction, OrcdMessage, RewindTarget } from '../shared/orcd-protocol';
 import type { FileRef } from '../shared/ws-protocol';
 
 export interface OrcdClientOpts {
@@ -469,6 +469,12 @@ export class OrcdClient {
     summarizeThreshold?: number;
   }): void {
     this.send({ action: 'compact', ...opts });
+  }
+
+  async rewindLastUser(sessionId: string, cwd: string, target: RewindTarget): Promise<void> {
+    const msg = await this.request({ action: 'rewind_last_user', sessionId, cwd, ...target } as OrcdAction);
+    if (msg.type !== 'ok') throw new Error(msg.type === 'error' ? msg.error : 'expected ok reply');
+    this.activeSessions.delete(sessionId);
   }
 
   /**

@@ -3,7 +3,9 @@ import { Card } from '../../models/Card';
 import { isCreatePending } from '../../controllers/card-sessions';
 import { isCompactCommand } from '../../../shared/slash-commands';
 import { busRoomBridge } from '../subscriptions';
-import { compactCardSession, stopCardExecution, submitCardPrompt } from '../../services/card-execution';
+import type { RewindTarget } from '../../../shared/orcd-protocol';
+import { compactCardSession, rewindCardLastUser, stopCardExecution, submitCardPrompt } from '../../services/card-execution';
+import { userService } from '../../services/user';
 
 export async function handleAgentSend(
   data: {
@@ -61,6 +63,31 @@ export async function handleAgentStop(data: { cardId: number }, callback: (res: 
     callback({});
   } catch (err) {
     console.error(`[session:${cardId}] agent:stop error:`, err);
+    callback({ error: String(err instanceof Error ? err.message : err) });
+  }
+}
+
+export async function handleAgentRewind(
+  data: RewindTarget & { cardId: number },
+  callback: (res: AckResponse) => void,
+  socket: import('../types').AppSocket,
+): Promise<void> {
+  const { cardId, ...target } = data;
+  console.log(`[session:${cardId}] agent:rewind received`);
+  try {
+    const card = await Card.findOneBy({ id: cardId });
+    if (!card?.projectId) throw new Error(`Card ${cardId} not found`);
+    const identity = socket.data.identity;
+    const visible = await userService.visibleProjectIds({
+      ...identity,
+      role: identity.role === 'admin' ? 'admin' : 'user',
+    });
+    if (visible !== 'all' && !visible.includes(card.projectId)) throw new Error(`Card ${cardId} not found`);
+    busRoomBridge.joinCard(socket, cardId);
+    await rewindCardLastUser(cardId, target);
+    callback({});
+  } catch (err) {
+    console.error(`[session:${cardId}] agent:rewind error:`, err instanceof Error ? err.message : String(err));
     callback({ error: String(err instanceof Error ? err.message : err) });
   }
 }

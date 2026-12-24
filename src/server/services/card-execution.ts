@@ -8,7 +8,7 @@ import { ensureWorktree } from '../sessions/worktree';
 import { windowForCard } from '../config/capabilities';
 import { parseAppCommands, type AppSlashAction } from '../../shared/slash-commands';
 import type { OrcdClient } from '../orcd-client';
-import { SYSTEM_AUTHOR, type OrcdAuthor } from '../../shared/orcd-protocol';
+import { SYSTEM_AUTHOR, type OrcdAuthor, type RewindTarget } from '../../shared/orcd-protocol';
 import { prefsForAuthor } from './user-prefs';
 import type { FileRef } from '../../shared/ws-protocol';
 
@@ -270,6 +270,18 @@ export async function stopCardExecution(cardId: number): Promise<Card> {
   }
   client.cancel(card.sessionId);
   return card;
+}
+
+export async function rewindCardLastUser(cardId: number, target: RewindTarget): Promise<void> {
+  const card = await Card.findOneBy({ id: cardId });
+  if (!card) throw new CardExecutionError(404, 'card_not_found', `Card ${cardId} not found`);
+  if (card.sessionId) {
+    const { client } = await cardAndClient(cardId);
+    if (client.isActive(card.sessionId)) trackSession(cardId, card.sessionId);
+    const cwd = card.sessionCwd ?? (await ensureWorktree(card, client));
+    await client.rewindLastUser(card.sessionId, cwd, target);
+  }
+  messageBus.publish(`card:${cardId}:sdk`, { type: 'transcript_rewound' });
 }
 
 export async function compactCardSession(cardId: number): Promise<Card> {

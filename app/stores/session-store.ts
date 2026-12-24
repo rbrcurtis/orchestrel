@@ -10,7 +10,7 @@ import type {
   TranscriptEvent,
   TranscriptState,
 } from '../../src/shared/transcript-sync';
-import type { TranscriptSnapshotMessage } from '../../src/shared/orcd-protocol';
+import type { RewindTarget, TranscriptSnapshotMessage } from '../../src/shared/orcd-protocol';
 import { TranscriptProjection } from '../lib/transcript-projection';
 import { reportDiag } from '../lib/report-diag';
 import { readTranscriptPage, writeTranscriptPage, type TranscriptCacheScope } from '../lib/transcript-cache';
@@ -506,6 +506,11 @@ export class SessionStore {
       this.bufferTranscriptEvent(cardId, raw.envelope);
       return;
     }
+    if (raw.type === 'transcript_rewound') {
+      const session = this.sessions.get(cardId);
+      if (session?.sessionId) void this.loadHistory(cardId, session.sessionId, true);
+      return;
+    }
     runInAction(() => {
       const session = this.getOrCreate(cardId);
       this.applyControlMessage(cardId, session, msg as SdkMessage);
@@ -631,6 +636,21 @@ export class SessionStore {
       console.warn(`[session] agent:send error for card ${cardId}: ${detail}, verifying status…`);
       this.requestStatus(cardId).catch(() => {});
     }
+  }
+
+  async rewindLastUser(cardId: number, target: RewindTarget): Promise<void> {
+    const session = this.getOrCreate(cardId);
+    runInAction(() => {
+      session.transcript.rewindLocal(target.entryId, target.initial === true);
+    });
+    const sessionId = session.sessionId;
+    try {
+      await getWsClient().emit('agent:rewind', { cardId, ...target });
+    } catch (err) {
+      if (sessionId) void this.loadHistory(cardId, sessionId, true);
+      throw err;
+    }
+    if (sessionId) await this.loadHistory(cardId, sessionId, true);
   }
 
   stopSession(cardId: number): void {

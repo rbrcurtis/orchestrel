@@ -6,6 +6,7 @@ const mockFindOne = vi.fn();
 const mockIsActive = vi.fn();
 const mockMessage = vi.fn();
 const mockCreate = vi.fn();
+const mockRewindLastUser = vi.fn();
 const mockTrackSession = vi.fn();
 const mockUpdateCard = vi.fn();
 const mockDeleteCard = vi.fn();
@@ -51,6 +52,7 @@ const mockClient = {
   isActive: mockIsActive,
   message: mockMessage,
   create: mockCreate,
+  rewindLastUser: mockRewindLastUser,
 };
 
 vi.mock('../init-state', () => ({
@@ -89,6 +91,7 @@ describe('submitCardPrompt app slash commands', () => {
     mockIsActive.mockReset();
     mockMessage.mockReset();
     mockCreate.mockReset();
+    mockRewindLastUser.mockReset();
     mockTrackSession.mockReset();
     mockUpdateCard.mockReset();
     mockDeleteCard.mockReset();
@@ -283,6 +286,26 @@ describe('submitCardPrompt app slash commands', () => {
 
     expect(card.column).toBe('ready');
     expect(card.sleepUntil).toBe(1_790_298_759_931);
+  });
+
+  it('forwards a last-user rewind and asks card viewers to reload the transcript', async () => {
+    const { rewindCardLastUser } = await import('./card-execution');
+    const { messageBus } = await import('../bus');
+    mockFindOneBy.mockResolvedValue(activeCard());
+    mockIsActive.mockReturnValue(false);
+    mockRewindLastUser.mockResolvedValue(undefined);
+
+    const received: unknown[] = [];
+    const handler = (p: unknown) => received.push(p);
+    messageBus.subscribe('card:42:sdk', handler);
+    try {
+      await rewindCardLastUser(42, { entryId: 'entry-2', text: 'Fix it' });
+    } finally {
+      messageBus.unsubscribe('card:42:sdk', handler);
+    }
+
+    expect(mockRewindLastUser).toHaveBeenCalledWith('sess-abc', '/tmp/wt', { entryId: 'entry-2', text: 'Fix it' });
+    expect(received).toEqual([{ type: 'transcript_rewound' }]);
   });
 
   it('broadcasts the submitted prompt to the card room so other viewers see it', async () => {

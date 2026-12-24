@@ -19,7 +19,7 @@ import type {
 } from '../shared/orcd-protocol';
 import type { TaskNotificationEvent, TaskProgressEvent, TaskStartedEvent } from './async-task-tracker';
 import type { TranscriptCursor } from '../shared/transcript-sync';
-import type { OrcdAuthor } from '../shared/orcd-protocol';
+import type { OrcdAuthor, RewindTarget } from '../shared/orcd-protocol';
 
 /**
  * Provider error texts that mean "this request did not fit the model's window". They differ
@@ -143,6 +143,7 @@ export class OrcdSession {
   private disposed = false;
   private initEmitted = false;
   private running = false;
+  private skipBeforeExitHooks = false;
   private runEpoch = 0;
   private exitFinalized = false;
   private runError: string | null = null;
@@ -222,6 +223,10 @@ export class OrcdSession {
   }
 
   private async runBeforeExitHooks(): Promise<void> {
+    if (this.skipBeforeExitHooks) {
+      this.skipBeforeExitHooks = false;
+      return;
+    }
     for (const cb of this.beforeExitHooks) await cb();
   }
 
@@ -751,6 +756,27 @@ export class OrcdSession {
       console.log(`[orcd:${this.id.slice(0, 8)}] cancel: run loop wedged after abort; forcing session_exit`);
       await this.finalizeExit(epoch);
     }
+  }
+
+  async rewindLastUser(target: RewindTarget): Promise<void> {
+    if (this.running) {
+      this.skipBeforeExitHooks = true;
+      await this.cancel();
+    }
+    if (this.piSession) {
+      if (!this.piSession.rewindLastUser(target) && !target.initial) {
+        throw new Error('user message not found in session history');
+      }
+    } else {
+      const { rewindPiSessionLastUser } = await import('../lib/pi-session-history');
+      const rewound = await rewindPiSessionLastUser(this.id, this.cwd, target);
+      if (!rewound && !target.initial) throw new Error('user message not found in session history');
+    }
+    this.contextEpoch += 1;
+    this.lastContextTokens = 0;
+    this.windowExhausted = false;
+    this.lastStopReason = null;
+    this.compactedThisRun = false;
   }
 
   /** Shut down extensions and permanently release this session's runtime. */

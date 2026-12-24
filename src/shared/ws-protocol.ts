@@ -162,6 +162,13 @@ export const agentSendSchema = z.object({
   files: z.array(fileRefSchema).optional(),
 });
 
+export const agentRewindSchema = z.object({
+  cardId: z.number(),
+  entryId: z.string().optional(),
+  text: z.string().optional(),
+  initial: z.boolean().optional(),
+});
+
 export const agentStatusSchema = z.object({
   cardId: z.number(),
   active: z.boolean(),
@@ -259,6 +266,7 @@ export interface ClientToServerEvents {
   'agent:send': (data: z.infer<typeof agentSendSchema>, ack: (res: AckResponse) => void) => void;
   'agent:compact': (data: { cardId: number }, ack: (res: AckResponse) => void) => void;
   'agent:stop': (data: { cardId: number }, ack: (res: AckResponse) => void) => void;
+  'agent:rewind': (data: z.infer<typeof agentRewindSchema>, ack: (res: AckResponse) => void) => void;
   'agent:status': (data: { cardId: number }, ack: (res: AckResponse) => void) => void;
   // A card that leaves running and review stops streaming. The client leaves the card's
   // room so the server drops its bus listeners and stops sending its messages; the

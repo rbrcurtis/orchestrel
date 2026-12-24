@@ -1,6 +1,6 @@
 import { memo, useState, useMemo, useCallback } from 'react';
 import { observer } from 'mobx-react-lite';
-import { Check, ChevronDown, ChevronRight, Copy } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Pencil } from 'lucide-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ToolUseBlock } from './ToolUseBlock';
@@ -201,10 +201,11 @@ type Props = {
   entry: ConversationEntry;
   index: number;
   accentColor?: string | null;
+  onEdit?: () => void;
 };
 
 export const MessageBlock = memo(
-  observer(function MessageBlock({ entry, index: _index, accentColor }: Props) {
+  observer(function MessageBlock({ entry, index: _index, accentColor, onEdit }: Props) {
     switch (entry.kind) {
       case 'blocks':
         return <BlocksEntry blocks={entry.blocks} accentColor={accentColor} />;
@@ -224,7 +225,7 @@ export const MessageBlock = memo(
         );
       }
       case 'user':
-        return <UserBlock content={entry.content} accentColor={accentColor} />;
+        return <UserBlock content={entry.content} accentColor={accentColor} onEdit={onEdit} />;
       case 'error':
         return <div className="text-xs text-destructive py-1 min-w-0 overflow-hidden">Error: {entry.message}</div>;
       case 'compact': {
@@ -351,7 +352,15 @@ function TurnEndBlock({ data, timestamp }: { data: TurnResult; timestamp?: numbe
   );
 }
 
-function UserBlock({ content, accentColor }: { content: string; accentColor?: string | null }) {
+function UserBlock({
+  content,
+  accentColor,
+  onEdit,
+}: {
+  content: string;
+  accentColor?: string | null;
+  onEdit?: () => void;
+}) {
   if (!content) return null;
 
   const fileMatch = content.match(
@@ -412,6 +421,17 @@ function UserBlock({ content, accentColor }: { content: string; accentColor?: st
             </CollapsibleTrigger>
           ) : (
             <div className="flex-1 min-w-0 whitespace-pre-wrap break-words">{displayText}</div>
+          )}
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              title="Edit message"
+              aria-label="Edit message"
+              className="self-start shrink-0 p-1 rounded text-muted-foreground hover:text-foreground"
+            >
+              <Pencil className="size-3.5" />
+            </button>
           )}
           <CopyButton text={displayText || content} />
         </div>

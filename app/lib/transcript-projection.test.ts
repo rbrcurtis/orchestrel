@@ -154,6 +154,37 @@ describe('TranscriptProjection interleavings', () => {
   });
 });
 
+describe('TranscriptProjection rewind', () => {
+  it('removes the edited user entry and everything after it from history and live state', () => {
+    const projection = new TranscriptProjection();
+    projection.applyPage(page([userRecord(0), userRecord(1), userRecord(2)]));
+    const replica = new TranscriptReplica();
+    const { cursor, state } = snapshotState([1, 2, 3]);
+    replica.applySnapshot(cursor, state);
+    projection.setReplica(replica);
+    projection.render();
+    expect(userRows(projection)).toEqual(['prompt 0', 'prompt 1', 'prompt 2', 'prompt 3']);
+
+    projection.rewindLocal('entry-1', false);
+
+    expect(userRows(projection)).toEqual(['prompt 0']);
+  });
+
+  it('clears every visible message for an initial prompt rewind', () => {
+    const projection = new TranscriptProjection();
+    projection.applyPage(page([userRecord(0), userRecord(1)]));
+    const replica = new TranscriptReplica();
+    const { cursor, state } = snapshotState([0, 1]);
+    replica.applySnapshot(cursor, state);
+    projection.setReplica(replica);
+    projection.render();
+
+    projection.rewindLocal(undefined, true);
+
+    expect(userRows(projection)).toEqual([]);
+  });
+});
+
 describe('TranscriptProjection replay ordering', () => {
   it('refuses an envelope that skips a sequence', () => {
     const replica = new TranscriptReplica();

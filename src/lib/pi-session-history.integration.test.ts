@@ -1,11 +1,11 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai/providers/faux';
-import { deletePiSessionFiles, getPiSessionHistoryPage } from './pi-session-history';
+import { deletePiSessionFiles, getPiSessionHistoryPage, rewindPiSessionLastUser } from './pi-session-history';
 import type { TranscriptHistoryRecord } from '../shared/transcript-history';
 import { TRANSCRIPT_PAGE_SIZE } from '../shared/transcript-history';
 
@@ -153,6 +153,45 @@ it('deletes every JSONL file for a session id and clears its history', async () 
 
     expect(existsSync(file)).toBe(false);
     expect((await getPiSessionHistoryPage('delete-me-session', cwd, {})).records).toEqual([]);
+  } finally {
+    if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('rewinds the last user turn and clears all turns for an initial prompt', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'history-rewind-'));
+  const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
+  try {
+    const cwd = join(root, 'repo');
+    await mkdir(cwd);
+    const manager = SessionManager.create(cwd, undefined, { id: 'rewind-session' });
+    manager.appendModelChange('deepseek', 'deepseek-flash');
+    manager.appendMessage({ role: 'user', content: 'first prompt', timestamp: 1 });
+    manager.appendMessage(fauxAssistantMessage('first answer'));
+    manager.appendCustomEntry('orc.author', { userId: 1, email: 'ryan@example.com', kind: 'human' });
+    const targetId = manager.appendMessage({ role: 'user', content: 'bad prompt', timestamp: 3 });
+    manager.appendMessage(fauxAssistantMessage('discarded answer'));
+
+    expect(await rewindPiSessionLastUser('rewind-session', cwd, { entryId: targetId })).toBe(true);
+    const rewound = await getPiSessionHistoryPage('rewind-session', cwd, {});
+    const rewoundText = JSON.stringify(rewound.records);
+    expect(rewoundText).toContain('first prompt');
+    expect(rewoundText).toContain('first answer');
+    expect(rewoundText).not.toContain('bad prompt');
+    expect(rewoundText).not.toContain('discarded answer');
+    const file = manager.getSessionFile();
+    if (!file) throw new Error('expected session file');
+    expect(readFileSync(file, 'utf8')).not.toContain('orc.author');
+
+    await rewindPiSessionLastUser('rewind-session', cwd, { initial: true });
+    const cleared = await getPiSessionHistoryPage('rewind-session', cwd, {});
+    const clearedText = JSON.stringify(cleared.records);
+    expect(clearedText).not.toContain('first prompt');
+    expect(clearedText).not.toContain('first answer');
+    expect(cleared.sessionStart?.model).toBe('deepseek-flash');
   } finally {
     if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = previousAgentDir;

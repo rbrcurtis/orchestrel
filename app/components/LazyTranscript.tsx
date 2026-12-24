@@ -16,6 +16,8 @@ type Props = {
   onShowScrollButtonChange: (show: boolean) => void;
   scrollToBottomSeq?: number;
   topRow?: ReactNode;
+  editableUserIndex?: number;
+  onEditLastUser?: () => void;
 };
 
 const INITIAL_ROWS = 120;
@@ -35,6 +37,8 @@ export function LazyTranscript({
   onShowScrollButtonChange,
   scrollToBottomSeq,
   topRow,
+  editableUserIndex = -1,
+  onEditLastUser,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -292,7 +296,12 @@ export function LazyTranscript({
                   data-message-row
                   className={j === 0 && entry.kind === 'user' ? 'sticky top-0 z-10 bg-card/95 py-1' : undefined}
                 >
-                  <MessageBlock entry={entry} index={index} accentColor={accentColor} />
+                  <MessageBlock
+                    entry={entry}
+                    index={index}
+                    accentColor={accentColor}
+                    onEdit={index === editableUserIndex ? onEditLastUser : undefined}
+                  />
                 </div>
               ))}
             </div>

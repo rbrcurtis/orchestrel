@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MessageBlock } from './MessageBlock';
@@ -169,6 +169,18 @@ describe('MessageBlock user prompt rendering', () => {
 
     expect(screen.getByText('Ship it')).toBeTruthy();
     expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+  });
+});
+
+describe('MessageBlock user prompt editing', () => {
+  it('shows an edit control only when the entry is editable', () => {
+    const onEdit = vi.fn();
+    const { rerender } = render(<MessageBlock entry={{ kind: 'user', content: 'Edit me' }} index={0} />);
+    expect(screen.queryByRole('button', { name: 'Edit message' })).toBeNull();
+
+    rerender(<MessageBlock entry={{ kind: 'user', content: 'Edit me' }} index={0} onEdit={onEdit} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Edit message' }));
+    expect(onEdit).toHaveBeenCalledOnce();
   });
 });
 

@@ -1,10 +1,11 @@
-import { createHash } from 'node:crypto';
-import { createReadStream, rmSync, statSync } from 'node:fs';
-import type { SessionEntry } from '@earendil-works/pi-coding-agent';
+import { createHash, randomUUID } from 'node:crypto';
+import { createReadStream, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import type { SessionEntry, SessionManager } from '@earendil-works/pi-coding-agent';
 import type { TranscriptHistoryPage, TranscriptHistoryRequest } from '../shared/transcript-history';
 import { TRANSCRIPT_PAGE_SIZE } from '../shared/transcript-history';
-import { collectDisplayPrompts, originalPromptText } from './display-prompt';
+import { collectDisplayPrompts, DISPLAY_PROMPT_ENTRY, originalPromptText } from './display-prompt';
 import { IMAGE_OMITTED_TEXT, redactInlineMedia } from '../shared/transcript-media';
+import type { RewindTarget } from '../shared/orcd-protocol';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
@@ -393,6 +394,67 @@ export async function getPiSessionHistoryPage(
     reset,
     ...(sessionStart ? { sessionStart } : {}),
   };
+}
+
+export function rewindSessionManagerLastUser(manager: SessionManager, target: RewindTarget): boolean {
+  const branch = manager.getBranch();
+  let cutIndex = -1;
+  if (target.initial) {
+    cutIndex = branch.findIndex(
+      (entry) => entry.type !== 'model_change' && entry.type !== 'thinking_level_change' && entry.type !== 'custom',
+    );
+    if (cutIndex < 0) return false;
+  } else if (target.entryId) {
+    cutIndex = branch.findIndex(
+      (entry) => entry.id === target.entryId && entry.type === 'message' && entry.message.role === 'user',
+    );
+  } else {
+    for (let i = branch.length - 1; i >= 0; i--) {
+      const entry = branch[i];
+      if (entry.type !== 'message' || entry.message.role !== 'user') continue;
+      if (messageText(entry.message) === undefined) continue;
+      cutIndex = i;
+      break;
+    }
+    if (cutIndex >= 0 && target.text !== undefined) {
+      const entry = branch[cutIndex];
+      const text = entry.type === 'message' ? (messageText(entry.message) ?? '') : '';
+      if (text !== target.text && !text.includes(target.text)) return false;
+    }
+  }
+  if (cutIndex < 0) return false;
+  if (!target.initial) {
+    while (cutIndex > 0) {
+      const previous = branch[cutIndex - 1];
+      if (previous.type !== 'custom') break;
+      if (previous.customType !== 'orc.author' && previous.customType !== DISPLAY_PROMPT_ENTRY) break;
+      cutIndex -= 1;
+    }
+  }
+  const file = manager.getSessionFile();
+  const header = manager.getHeader();
+  if (!file || !header) return false;
+  const retained = branch.slice(0, cutIndex);
+  const content = `${[header, ...retained].map((entry) => JSON.stringify(entry)).join('\n')}\n`;
+  const temp = `${file}.${process.pid}.${randomUUID()}.rewind`;
+  rmSync(temp, { force: true });
+  writeFileSync(temp, content, { mode: statSync(file).mode & 0o777 });
+  renameSync(temp, file);
+  manager.setSessionFile(file);
+  return true;
+}
+
+export async function rewindPiSessionLastUser(sessionId: string, cwd: string, target: RewindTarget): Promise<boolean> {
+  const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+  const paths = getSessionPaths(await SessionManager.list(cwd), sessionId);
+  if (paths.length === 0) return false;
+  if (paths.length > 1) throw new Error(`Expected one history source for ${sessionId}, found ${paths.length}`);
+  const path = paths[0];
+  const manager = SessionManager.open(path, undefined, cwd);
+  if (!rewindSessionManagerLastUser(manager, target)) return false;
+  pathCache.set(`${cwd}:${sessionId}`, path);
+  recordCache.delete(path);
+  return true;
 }
 
 export async function deletePiSessionFiles(sessionId: string, cwd: string): Promise<string[]> {

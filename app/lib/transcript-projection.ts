@@ -79,6 +79,55 @@ export class TranscriptProjection {
     return cursor;
   }
 
+  rewindLocal(entryId: string | undefined, clearAll: boolean): void {
+    const timestamp = [...this.accumulator.conversation].reverse().find((entry) => entry.kind === 'user')?.timestamp;
+    const recordCut = clearAll ? 0 : entryId ? this.records.findIndex((record) => record.uuid.startsWith(`${entryId}:`)) : -1;
+    if (this.replica) {
+      const cursor = this.replica.currentCursor();
+      const live = this.replica.displayState();
+      const cut = clearAll ? 0 : entryId ? live.baseline.findIndex((entry) => entry.entryId === entryId) : -1;
+      if (cursor) {
+        const next = new TranscriptReplica();
+        next.applySnapshot(cursor, {
+          ...live,
+          baseline: clearAll
+            ? []
+            : cut >= 0
+              ? live.baseline.slice(0, cut)
+              : entryId && recordCut >= 0
+                ? []
+                : live.baseline,
+          overlay: [],
+          events: [],
+        });
+        this.replica = next;
+      } else if (clearAll) {
+        this.replica = undefined;
+      }
+    }
+    if (clearAll) {
+      this.records = [];
+      this.page = undefined;
+      this.appLines = [];
+    } else {
+      if (recordCut >= 0) this.records = this.records.slice(0, recordCut);
+      if (this.page) {
+        const pageCut = entryId
+          ? this.page.records.findIndex((record) => record.id.startsWith(`${entryId}:`))
+          : -1;
+        if (pageCut >= 0) {
+          const records = this.page.records.slice(0, pageCut);
+          this.page = { ...this.page, records, after: records.at(-1)?.id ?? null };
+        }
+      }
+      if (timestamp != null) {
+        this.appLines = this.appLines.filter((line) => line.timestamp == null || line.timestamp < timestamp);
+      }
+    }
+    this.render();
+    this.historyLoaded = true;
+  }
+
   appendAppLine(line: ConversationEntry): void {
     this.appLines.push(line);
     if (this.appLines.length > APP_LINE_LIMIT) this.appLines.splice(0, this.appLines.length - APP_LINE_LIMIT);

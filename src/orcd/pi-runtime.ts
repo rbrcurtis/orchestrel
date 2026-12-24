@@ -32,11 +32,12 @@ import type { AnthropicMessagesCompat, Api, Model } from '@earendil-works/pi-ai'
 import type { ModelDef, ProviderDef, ProviderType } from '../shared/config';
 import { providerApi } from '../shared/provider-api';
 import { buildSubagentPolicy, cleanupManagedSubagentFiles } from '../shared/subagent-policy';
-import type { OrcdAuthor } from '../shared/orcd-protocol';
+import type { OrcdAuthor, RewindTarget } from '../shared/orcd-protocol';
 import { createOrchestrelSubagentPolicyExtension } from '../pi-extensions/orchestrel-subagent-policy';
 import { createProviderHeadersExtension, type ProviderHeaders } from '../pi-extensions/provider-headers';
 import { expandInlineCommands } from './inline-commands';
 import { pruneSessionHistory } from './pruneSessionHistory';
+import { rewindSessionManagerLastUser } from '../lib/pi-session-history';
 
 // Placeholder for providers without credentials (e.g. local oMLX endpoints).
 // Pi's model registry requires an apiKey when models are defined, but the
@@ -93,6 +94,7 @@ export interface PiRuntimeSession {
   /** Switch provider/model on the live Pi session (same conversation; Pi appends a model_change entry). */
   setModel(provider: string, model: string): Promise<void>;
   getMessages(): unknown[];
+  rewindLastUser(target: RewindTarget): boolean;
   getTranscriptSnapshot(): ReturnType<TranscriptSync['snapshot']>;
   /**
    * Answer a subscriber's cursor with the events it missed, or a snapshot when the
@@ -523,6 +525,14 @@ export async function createPiRuntimeSession(opts: CreatePiRuntimeSessionOpts): 
 
     async waitForIdle() {
       await session.waitForIdle();
+    },
+
+    rewindLastUser(target) {
+      if (!rewindSessionManagerLastUser(session.sessionManager, target)) return false;
+      session.refreshContext();
+      const envelope = transcript.settle(session.sessionManager.getEntries());
+      for (const listener of transcriptListeners) listener({ type: 'transcript_event', envelope });
+      return true;
     },
 
     subscribe(cb) {

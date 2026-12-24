@@ -93,6 +93,35 @@ describe('OrcdSession BGC event mapping', () => {
   });
 });
 
+describe('OrcdSession rewind', () => {
+  it('stops a running turn without run-end compaction and resets context accounting', async () => {
+    const s = new OrcdSession({ cwd: '/tmp', model: 'm', provider: 'test', sessionId: 'rewind' });
+    let hookRan = false;
+    let rewoundWith: unknown;
+    s.onBeforeExit(async () => {
+      hookRan = true;
+    });
+    s.lastContextTokens = 150000;
+    s['running'] = true;
+    s['piSession'] = {
+      abort: async () => {
+        await s['finalizeExit'](s['runEpoch']);
+      },
+      rewindLastUser: (target: unknown) => {
+        rewoundWith = target;
+        return true;
+      },
+    } as never;
+
+    await s.rewindLastUser({ entryId: 'entry-2' });
+
+    expect(hookRan).toBe(false);
+    expect(rewoundWith).toEqual({ entryId: 'entry-2' });
+    expect(s.lastContextTokens).toBe(0);
+    expect(s.state).toBe('stopped');
+  });
+});
+
 describe('OrcdSession context accounting', () => {
   function usageEvent(tokens: number) {
     return {

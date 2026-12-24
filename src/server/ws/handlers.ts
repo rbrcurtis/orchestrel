@@ -19,7 +19,7 @@ import {
 } from './handlers/projects';
 import { handleSessionLoad, handleHistoryPage, handleTranscriptSnapshot } from './handlers/sessions';
 import { handleProvidersGet, handleProvidersSave, handleProvidersTest } from './handlers/providers';
-import { handleAgentSend, handleAgentCompact, handleAgentStop, handleAgentStatus } from './handlers/agents';
+import { handleAgentSend, handleAgentCompact, handleAgentRewind, handleAgentStop, handleAgentStatus } from './handlers/agents';
 import type { Card, Column, Project } from '../../shared/ws-protocol';
 
 export function registerSocketEvents(socket: AppSocket, io: AppServer): void {
@@ -134,6 +134,7 @@ export function registerSocketEvents(socket: AppSocket, io: AppServer): void {
   socket.on('agent:send', (data, cb) => void handleAgentSend(data, cb, socket));
   socket.on('agent:compact', (data, cb) => void handleAgentCompact(data, cb));
   socket.on('agent:stop', (data, cb) => void handleAgentStop(data, cb));
+  socket.on('agent:rewind', (data, cb) => void handleAgentRewind(data, cb, socket));
   socket.on('agent:status', (data, cb) => void handleAgentStatus(data, cb, socket));
 
   // ── Session ──────────────────────────────────────────────────────────────

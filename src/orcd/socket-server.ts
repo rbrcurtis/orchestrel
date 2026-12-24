@@ -47,6 +47,7 @@ export class OrcdServer {
   private clients = new Set<ClientState>();
   readonly store = new SessionStore();
   private compacting = new Map<string, Promise<void>>();
+  private bgcControllers = new Map<string, AbortController>();
   private pendingApply = new Map<string, PendingApply>();
   private bgcNoopTokens = new Map<string, number>();
   private overflowCompactions = new Map<string, number>();
@@ -74,6 +75,8 @@ export class OrcdServer {
     this.overflowCompactions.delete(sid);
     this.heldPrompts.delete(sid);
     this.compacting.delete(sid);
+    this.bgcControllers.get(sid)?.abort();
+    this.bgcControllers.delete(sid);
     const pending = this.pendingApply.get(sid);
     if (pending) {
       this.pendingApply.delete(sid);
@@ -212,6 +215,9 @@ export class OrcdServer {
         break;
       case 'compact':
         this.handleCompact(client, action);
+        break;
+      case 'rewind_last_user':
+        void this.handleRewindLastUser(client, action);
         break;
       case 'capabilities':
         this.send(client, this.buildCapabilities(action.requestId));
@@ -640,6 +646,41 @@ export class OrcdServer {
     });
   }
 
+  private async handleRewindLastUser(
+    client: ClientState,
+    action: OrcdAction & { action: 'rewind_last_user' },
+  ): Promise<void> {
+    try {
+      const session = this.store.get(action.sessionId);
+      this.clearBgcState(action.sessionId);
+      if (session) {
+        await session.rewindLastUser({
+          entryId: action.entryId,
+          text: action.text,
+          initial: action.initial,
+        });
+      } else {
+        const { rewindPiSessionLastUser } = await import('../lib/pi-session-history');
+        const rewound = await rewindPiSessionLastUser(action.sessionId, action.cwd, {
+          entryId: action.entryId,
+          text: action.text,
+          initial: action.initial,
+        });
+        if (!rewound && !action.initial) throw new Error('user message not found in session history');
+      }
+      console.log(`[orcd:${action.sessionId.slice(0, 8)}] rewound last user message`);
+      this.send(client, { type: 'ok', requestId: action.requestId });
+    } catch (err) {
+      console.error(`[orcd:${action.sessionId.slice(0, 8)}] rewind failed:`, err);
+      this.send(client, {
+        type: 'error',
+        sessionId: action.sessionId,
+        requestId: action.requestId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   private handleClose(action: OrcdAction & { action: 'close' }): void {
     const session = this.store.get(action.sessionId);
     if (!session) {
@@ -856,7 +897,9 @@ export class OrcdServer {
 
   private async compact(session: OrcdSession): Promise<void> {
     const sid = session.id;
-    const signal = new AbortController().signal;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    this.bgcControllers.set(sid, controller);
     let announced = false;
     try {
       const tokens = session.lastContextTokens;
@@ -866,6 +909,10 @@ export class OrcdServer {
       });
       if (session.isDisposed()) {
         console.log(`[orcd:${sid.slice(0, 8)}:bgc] session disposed; dropping summary`);
+        return;
+      }
+      if (signal.aborted) {
+        console.log(`[orcd:${sid.slice(0, 8)}:bgc] aborted; dropping summary`);
         return;
       }
       if (!prepared) {
@@ -886,7 +933,15 @@ export class OrcdServer {
       }
       console.log(`[orcd:${sid.slice(0, 8)}:bgc] summary ready (${size}); applying now`);
       if (!this.applyBgcResult(session, prepared)) {
+        if (signal.aborted) {
+          console.log(`[orcd:${sid.slice(0, 8)}:bgc] aborted; dropping retry`);
+          return;
+        }
         const retried = await session.prepareBgCompaction(signal);
+        if (signal.aborted) {
+          console.log(`[orcd:${sid.slice(0, 8)}:bgc] aborted; dropping retried summary`);
+          return;
+        }
         if (session.isDisposed()) {
           console.log(`[orcd:${sid.slice(0, 8)}:bgc] session disposed; dropping summary`);
           return;
@@ -898,10 +953,16 @@ export class OrcdServer {
       }
     } catch (err) {
       console.error(`[orcd:${sid.slice(0, 8)}:bgc] failed:`, err instanceof Error ? err.message : String(err));
+      if (signal.aborted) {
+        console.log(`[orcd:${sid.slice(0, 8)}:bgc] aborted`);
+        return;
+      }
       if (!session.isDisposed()) {
         this.bgcNoopTokens.set(sid, session.lastContextTokens);
         this.failBgc(session, announced, err instanceof Error ? err.message : String(err));
       }
+    } finally {
+      if (this.bgcControllers.get(sid) === controller) this.bgcControllers.delete(sid);
     }
   }
 
