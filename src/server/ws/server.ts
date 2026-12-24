@@ -57,6 +57,9 @@ export function wsServerPlugin(): Plugin {
             const { createPwaLogRouter } = await import('../pwa-log-router');
             router.use(createPwaLogRouter());
 
+            const { createAudioRouter } = await import('../audio-router');
+            router.use(createAudioRouter());
+
             // OpenAPI spec + Swagger UI are mounted lazily: nothing but those docs
             // routes uses either, so neither is loaded on the boot path.
             const { resolve } = await import('path');

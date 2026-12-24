@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, Copy, Pencil } from 'lucide-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ToolUseBlock } from './ToolUseBlock';
+import { MessageAudioButton } from './MessageAudioButton';
 import { BashToolBlock } from './BashToolBlock';
 import { ExpandableBlock } from './ExpandableBlock';
 import { Collapsible, CollapsibleTrigger } from '~/components/ui/collapsible';
@@ -175,11 +176,22 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function CopyableRow({ children, copyText }: { children: React.ReactNode; copyText: string }) {
+function CopyableRow({
+  children,
+  copyText,
+  actions,
+}: {
+  children: React.ReactNode;
+  copyText: string;
+  actions?: React.ReactNode;
+}) {
   return (
     <div className="flex items-start gap-1.5 min-w-0 max-w-full overflow-hidden">
       <div className="flex-1 min-w-0">{children}</div>
-      <CopyButton text={copyText} />
+      <div className="flex items-start gap-0.5 shrink-0">
+        {actions}
+        <CopyButton text={copyText} />
+      </div>
     </div>
   );
 }
@@ -267,7 +279,7 @@ function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentCo
     <>
       {blocks.map((block, i) => {
         if (block.type === 'text') {
-          return <TextBlock key={i} content={block.content} accentColor={accentColor} />;
+          return <TextBlock key={i} content={block.content} accentColor={accentColor} complete={block.complete} />;
         }
         if (block.type === 'thinking') {
           return (
@@ -305,11 +317,19 @@ function BlocksEntry({ blocks, accentColor }: { blocks: ContentBlock[]; accentCo
   );
 }
 
-function TextBlock({ content, accentColor }: { content: string; accentColor?: string | null }) {
+function TextBlock({
+  content,
+  accentColor,
+  complete,
+}: {
+  content: string;
+  accentColor?: string | null;
+  complete: boolean;
+}) {
   const linkColor = accentColor || 'var(--neon-cyan)';
   return (
     <div className="group py-2 min-w-0 max-w-full overflow-hidden">
-      <CopyableRow copyText={content}>
+      <CopyableRow copyText={content} actions={complete ? <MessageAudioButton text={content} /> : null}>
         <div className="text-sm text-foreground min-w-0 break-words">
           <Markdown text={content} linkColor={linkColor} />
         </div>
