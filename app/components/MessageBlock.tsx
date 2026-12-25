@@ -183,12 +183,12 @@ function CopyableRow({
 }: {
   children: React.ReactNode;
   copyText: string;
-  actions?: React.ReactNode;
+  actions: React.ReactNode;
 }) {
   return (
-    <div className="flex items-start gap-1.5 min-w-0 max-w-full overflow-hidden">
-      <div className="flex-1 min-w-0">{children}</div>
-      <div className="flex items-start gap-0.5 shrink-0">
+    <div className="flex flex-col gap-0.5 min-w-0 max-w-full overflow-hidden">
+      <div className="min-w-0">{children}</div>
+      <div className="flex items-start justify-end gap-0.5 shrink-0 self-end">
         {actions}
         <CopyButton text={copyText} />
       </div>
