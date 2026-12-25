@@ -1,44 +1,23 @@
-import { useEffect, useRef, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Play, Square } from 'lucide-react';
-import { MessageAudioPlayer } from '~/lib/message-audio';
+import {
+  getActiveMessageAudioText,
+  playMessageAudio,
+  stopMessageAudio,
+  subscribeMessageAudio,
+} from '~/lib/message-audio';
 
 export function MessageAudioButton({ text }: { text: string }) {
-  const playerRef = useRef<MessageAudioPlayer | null>(null);
-  const [playing, setPlaying] = useState(false);
-
-  useEffect(() => {
-    return () => {
-      playerRef.current?.stop();
-      playerRef.current = null;
-    };
-  }, []);
+  const playing = useSyncExternalStore(subscribeMessageAudio, getActiveMessageAudioText, () => null) === text;
 
   if (!text.trim()) return null;
 
   function handleClick() {
-    const current = playerRef.current;
-    if (current) {
-      playerRef.current = null;
-      current.stop();
-      setPlaying(false);
+    if (playing) {
+      stopMessageAudio(text);
       return;
     }
-    const player = new MessageAudioPlayer();
-    playerRef.current = player;
-    setPlaying(true);
-    void player.play(text).then(
-      () => {
-        if (playerRef.current !== player) return;
-        playerRef.current = null;
-        setPlaying(false);
-      },
-      (err: unknown) => {
-        if (playerRef.current !== player) return;
-        playerRef.current = null;
-        setPlaying(false);
-        console.warn('[audio] playback failed', err);
-      },
-    );
+    playMessageAudio(text);
   }
 
   const label = playing ? 'Stop audio' : 'Play audio';

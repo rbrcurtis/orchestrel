@@ -2,13 +2,14 @@ import express, { type Router } from 'express';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
+import { toSpeakableText } from '../shared/to-speakable-text';
 
 export function createAudioRouter(): Router {
   const router = express.Router();
 
   router.post('/api/audio/stream', async (req, res) => {
     const body = req.body as { text?: unknown } | undefined;
-    const text = typeof body?.text === 'string' ? body.text.trim() : '';
+    const text = typeof body?.text === 'string' ? toSpeakableText(body.text) : '';
     if (!text) {
       console.warn('[audio] missing text');
       res.status(400).json({ error: 'No text to synthesize' });

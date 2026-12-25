@@ -1,13 +1,59 @@
 const SAMPLE_RATE = 24000;
 const SAMPLE_BYTES = 4;
 
-let activeStop: (() => void) | null = null;
+type AudioSession = { type: string };
+type ActivePlayback = { player: MessageAudioPlayer; text: string };
 
-export class MessageAudioPlayer {
-  private readonly stopSelf = () => this.stop();
+let activePlayback: ActivePlayback | null = null;
+const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  for (const listener of listeners) listener();
+}
+
+function clearActivePlayback(player: MessageAudioPlayer): void {
+  if (activePlayback?.player !== player) return;
+  activePlayback = null;
+  notifyListeners();
+}
+
+export function subscribeMessageAudio(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getActiveMessageAudioText(): string | null {
+  return activePlayback?.text ?? null;
+}
+
+export function playMessageAudio(text: string): void {
+  activePlayback?.player.stop();
+  const player = new MessageAudioPlayer();
+  activePlayback = { player, text };
+  notifyListeners();
+  void player.play(text).then(
+    () => clearActivePlayback(player),
+    (err: unknown) => {
+      clearActivePlayback(player);
+      console.warn('[audio] playback failed', err);
+    },
+  );
+}
+
+export function stopMessageAudio(text: string): void {
+  if (activePlayback?.text !== text) return;
+  const player = activePlayback.player;
+  activePlayback = null;
+  notifyListeners();
+  player.stop();
+}
+
+class MessageAudioPlayer {
   private stopped = false;
   private abort = new AbortController();
   private context: AudioContext | null = null;
+  private audioSession: AudioSession | null = null;
+  private previousAudioSessionType: string | null = null;
   private sources = new Set<AudioBufferSourceNode>();
   private streamDone = false;
   private finishedCalled = false;
@@ -23,9 +69,16 @@ export class MessageAudioPlayer {
   }
 
   async play(text: string): Promise<void> {
-    if (activeStop && activeStop !== this.stopSelf) activeStop();
-    activeStop = this.stopSelf;
     try {
+      const audioSession =
+        typeof navigator === 'undefined'
+          ? undefined
+          : (navigator as Navigator & { audioSession?: AudioSession }).audioSession;
+      if (audioSession) {
+        this.audioSession = audioSession;
+        this.previousAudioSessionType = audioSession.type;
+        audioSession.type = 'playback';
+      }
       const context = new AudioContext();
       this.context = context;
       await context.resume();
@@ -99,7 +152,11 @@ export class MessageAudioPlayer {
   }
 
   private cleanup(): void {
-    if (activeStop === this.stopSelf) activeStop = null;
+    if (this.audioSession && this.previousAudioSessionType !== null) {
+      this.audioSession.type = this.previousAudioSessionType;
+      this.audioSession = null;
+      this.previousAudioSessionType = null;
+    }
     const context = this.context;
     this.context = null;
     if (context && context.state !== 'closed') {
