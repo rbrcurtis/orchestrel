@@ -31,7 +31,7 @@ export function createAudioRouter(): Router {
       const upstream = await fetch(`${baseUrl.replace(/\/+$/, '')}/v1/audio/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ model: 'kokoro', text, voice: 'af_alloy', speed: 1, format: 'pcm' }),
+        body: JSON.stringify({ model: 'ming', text, voice: 'night-anchor', speed: 1, format: 'pcm' }),
         signal: controller.signal,
       });
       if (!upstream.ok) {
