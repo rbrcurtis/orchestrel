@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { describe, it, expect, vi } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { MessageBlock } from './MessageBlock';
@@ -40,6 +40,14 @@ function expectDateAndTimeTokens(html: string, dateTokens: string[], timeTokens:
   for (const token of dateTokens) expect(html).toContain(token);
   for (const token of timeTokens) expect(html).toContain(token);
 }
+
+beforeAll(() => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+});
 
 describe('MessageBlock copy button alignment', () => {
   it('renders agent text copy button in a top-aligned row instead of absolutely positioning it', () => {
@@ -167,8 +175,21 @@ describe('MessageBlock user prompt rendering', () => {
   it('keeps single-line user prompts fully visible without an expand control', () => {
     render(<MessageBlock entry={{ kind: 'user', content: 'Ship it' }} index={0} />);
 
-    expect(screen.getByText('Ship it')).toBeTruthy();
+    expect(screen.getByText('Ship it', { selector: ':not([aria-hidden="true"])' })).toBeTruthy();
     expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+  });
+
+  it('collapses short prompts that wrap in the available width', () => {
+    const scrollHeight = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(60);
+    try {
+      render(<MessageBlock entry={{ kind: 'user', content: 'Short prompt that still wraps' }} index={0} />);
+
+      expect(screen.getByRole('button', { expanded: false })).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { expanded: false }));
+      expect(screen.getByRole('button', { expanded: true })).toBeTruthy();
+    } finally {
+      scrollHeight.mockRestore();
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-import { memo, useState, useMemo, useCallback } from 'react';
+import { memo, useState, useMemo, useCallback, useLayoutEffect, useRef } from 'react';
 import { observer } from 'mobx-react-lite';
 import { Check, ChevronDown, ChevronRight, Copy, Pencil } from 'lucide-react';
 import ReactMarkdown, { type Components } from 'react-markdown';
@@ -58,7 +58,6 @@ function calcCostFromModelUsage(
   return Object.keys(modelUsage).length ? total : fallback;
 }
 
-/** Linkify URLs within plain text children (for code blocks) */
 function linkifyChildren(children: React.ReactNode, color: string): React.ReactNode {
   if (typeof children === 'string') {
     const parts: React.ReactNode[] = [];
@@ -88,7 +87,6 @@ function linkifyChildren(children: React.ReactNode, color: string): React.ReactN
   return children;
 }
 
-/** Recursively extract raw text from a hast node (used for code blocks) */
 function nodeText(node: unknown): string {
   if (!node || typeof node !== 'object') return '';
   const n = node as { type?: string; value?: string; children?: unknown[] };
@@ -97,7 +95,6 @@ function nodeText(node: unknown): string {
   return '';
 }
 
-/** Build react-markdown component overrides with accent-colored links */
 function mdComponents(linkColor: string): Components {
   return {
     a: ({ href, children }) => (
@@ -147,7 +144,6 @@ function mdComponents(linkColor: string): Components {
   };
 }
 
-/** Render markdown text with accent-colored links */
 function Markdown({ text, linkColor }: { text: string; linkColor: string }) {
   const components = useMemo(() => mdComponents(linkColor), [linkColor]);
   return (
@@ -399,9 +395,30 @@ function UserBlock({
   }
 
   const accentVar = accentColor || 'var(--neon-cyan)';
-  const collapsible = displayText.includes('\n') || displayText.length > 100;
+  const needsMeasurement = displayText.length <= 100 && !displayText.includes('\n');
   const firstLine = displayText.split(/\r?\n/, 1)[0];
+  const [collapsible, setCollapsible] = useState(!needsMeasurement);
   const [expanded, setExpanded] = useState(false);
+  const measureRef = useRef<HTMLSpanElement>(null);
+
+  useLayoutEffect(() => {
+    if (!needsMeasurement) {
+      setCollapsible(true);
+      return;
+    }
+    const el = measureRef.current;
+    if (!el) return;
+    const update = () => {
+      const lineHeight = Number.parseFloat(getComputedStyle(el).lineHeight) || 20;
+      const height = el.scrollHeight;
+      if (height === 0) return;
+      setCollapsible(height > lineHeight * 1.5);
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [displayText, needsMeasurement]);
 
   return (
     <div className="flex justify-end my-2 min-w-0">
@@ -424,24 +441,35 @@ function UserBlock({
           </div>
         )}
         <div className="flex items-start gap-1.5 min-w-0 max-w-full overflow-hidden">
-          {collapsible ? (
-            <CollapsibleTrigger className="flex flex-1 items-start gap-1.5 text-left min-w-0">
-              <span className="flex h-5 items-center shrink-0">
-                {expanded ? (
-                  <ChevronDown className="size-3.5 text-muted-foreground" />
-                ) : (
-                  <ChevronRight className="size-3.5 text-muted-foreground" />
-                )}
+          <div className="relative flex-1 min-w-0">
+            {needsMeasurement && (
+              <span
+                ref={measureRef}
+                aria-hidden="true"
+                className="pointer-events-none invisible absolute inset-x-0 top-0 whitespace-pre-wrap break-words"
+              >
+                {displayText}
               </span>
-              {expanded ? (
-                <span className="whitespace-pre-wrap break-words min-w-0">{displayText}</span>
-              ) : (
-                <span className="truncate min-w-0">{firstLine}</span>
-              )}
-            </CollapsibleTrigger>
-          ) : (
-            <div className="flex-1 min-w-0 whitespace-pre-wrap break-words">{displayText}</div>
-          )}
+            )}
+            {collapsible ? (
+              <CollapsibleTrigger className="flex w-full items-start gap-1.5 text-left min-w-0">
+                <span className="flex h-5 items-center shrink-0">
+                  {expanded ? (
+                    <ChevronDown className="size-3.5 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="size-3.5 text-muted-foreground" />
+                  )}
+                </span>
+                {expanded ? (
+                  <span className="whitespace-pre-wrap break-words min-w-0">{displayText}</span>
+                ) : (
+                  <span className="truncate min-w-0">{firstLine}</span>
+                )}
+              </CollapsibleTrigger>
+            ) : (
+              <div className="whitespace-pre-wrap break-words min-w-0">{displayText}</div>
+            )}
+          </div>
           {onEdit && (
             <button
               type="button"
