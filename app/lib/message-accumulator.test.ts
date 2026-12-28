@@ -177,4 +177,15 @@ describe('MessageAccumulator app line placement', () => {
 
     expect(acc.conversation).toHaveLength(2);
   });
+
+  it('skips a live compaction marker that differs only slightly from history', () => {
+    const acc = new MessageAccumulator();
+    const label = 'Background compaction applied';
+    acc.conversation.push({ kind: 'compact', label, timestamp: 1_000_000 });
+
+    acc.appendEntries([{ kind: 'compact', label, timestamp: 1_004_000 }]);
+    acc.appendEntries([{ kind: 'compact', label, timestamp: 1_020_000 }]);
+
+    expect(acc.conversation.map((entry) => entry.timestamp)).toEqual([1_000_000, 1_020_000]);
+  });
 });

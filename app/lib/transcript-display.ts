@@ -58,8 +58,6 @@ export function appendLiveWindow(accumulator: MessageAccumulator, state: Transcr
           ],
         },
       } as HistoryMessage);
-    } else if (message.role === 'compactionSummary') {
-      accumulator.handleHistoryMessage({ ...base, type: 'system', subtype: 'compact_boundary' } as HistoryMessage);
     }
   }
   if (state.overlay.length === 0) accumulator.flushHistory();

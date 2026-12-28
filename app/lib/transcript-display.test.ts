@@ -206,6 +206,47 @@ describe('renderTranscriptWindow', () => {
     expect(texts).toContain('overlay 39');
   });
 
+  it('renders a persisted compaction only once when the live baseline also carries it', () => {
+    const accumulator = new MessageAccumulator();
+    const history: HistoryMessage[] = [
+      {
+        type: 'system',
+        subtype: 'compact_boundary',
+        source: 'orchestrel-bgc',
+        uuid: 'c:1',
+        sequence: 1,
+        session_id: 'sess-1',
+        parent_tool_use_id: null,
+        timestamp: 1_700_000_000_000,
+      },
+    ];
+    const live: TranscriptState = {
+      baseline: [
+        {
+          entryId: 'c',
+          entry: { id: 'c', type: 'compaction' } as unknown as SessionEntry,
+          messages: [
+            {
+              role: 'compactionSummary',
+              summary: 'summary',
+              tokensBefore: 1,
+              timestamp: 1_700_000_000_000,
+            } as unknown as AgentMessage,
+          ],
+        },
+      ],
+      baselineThrough: 0,
+      overlay: [],
+      events: [],
+    };
+
+    renderTranscriptWindow(accumulator, history, live);
+
+    expect(accumulator.conversation).toEqual([
+      { kind: 'compact', label: 'Background compaction applied', timestamp: 1_700_000_000_000 },
+    ]);
+  });
+
   it('tolerates a history record with no uuid', () => {
     const accumulator = new MessageAccumulator();
     const legacy = { ...userHistory('x:0', 'legacy'), uuid: undefined } as unknown as HistoryMessage;

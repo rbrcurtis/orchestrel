@@ -8,6 +8,8 @@ import type {
   HistoryMessage,
 } from './sdk-types';
 
+const COMPACT_MARKER_DUPLICATE_WINDOW_MS = 10_000;
+
 export class ContentBlock {
   type: 'text' | 'thinking' | 'tool_use';
   content: string;
@@ -176,7 +178,7 @@ export class MessageAccumulator {
     switch (msg.type) {
       case 'user': {
         const timestamp = normalizeTimestamp(msg.timestamp);
-        const separator = msg.uuid.indexOf(':');
+        const separator = msg.uuid?.indexOf(':') ?? -1;
         const entryId = separator > 0 ? msg.uuid.slice(0, separator) : undefined;
         const { content } = msg.message;
         if (typeof content === 'string') {
@@ -357,8 +359,13 @@ export class MessageAccumulator {
   appendEntries(entries: ConversationEntry[]): void {
     for (const entry of entries) {
       const duplicate = this.conversation.some((existing) => {
-        if (existing.kind !== entry.kind || existing.timestamp !== entry.timestamp) return false;
-        if (existing.kind === 'compact' && entry.kind === 'compact') return existing.label === entry.label;
+        if (existing.kind !== entry.kind) return false;
+        if (existing.kind === 'compact' && entry.kind === 'compact') {
+          if (existing.label !== entry.label) return false;
+          if (existing.timestamp == null || entry.timestamp == null) return existing.timestamp === entry.timestamp;
+          return Math.abs(existing.timestamp - entry.timestamp) <= COMPACT_MARKER_DUPLICATE_WINDOW_MS;
+        }
+        if (existing.timestamp !== entry.timestamp) return false;
         if (existing.kind === 'error' && entry.kind === 'error') return existing.message === entry.message;
         return existing.kind === 'system' && entry.kind === 'system' && existing.subtype === entry.subtype;
       });
