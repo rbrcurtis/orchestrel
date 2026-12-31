@@ -50,6 +50,13 @@ vi.mock('~/stores/context', () => ({
   useStore: () => store,
 }));
 
+const { uploadFilesMock } = vi.hoisted(() => ({ uploadFilesMock: vi.fn() }));
+
+vi.mock('~/lib/file-attachments', async () => {
+  const actual = await vi.importActual<typeof import('~/lib/file-attachments')>('~/lib/file-attachments');
+  return { ...actual, uploadFiles: uploadFilesMock };
+});
+
 vi.mock('./ContextGauge', () => ({
   ContextGauge: ({ percent, onCompact }: { percent: number | null; onCompact?: () => void }) => (
     <>
@@ -112,6 +119,7 @@ beforeEach(() => {
   sessionStore.stoppingCards = new Set<number>();
   store.ws.connected = true;
   store.ws.forceReconnect = vi.fn();
+  uploadFilesMock.mockReset();
   configStore.getModelsForNode.mockReturnValue([['gpt-5.5', { label: 'GPT 5.5' }]]);
 });
 
@@ -584,24 +592,23 @@ describe('SessionView prompt submission', () => {
     });
   });
 
-  it('spins until the server user-echo arrives, surviving the interim card move', async () => {
-    const card = { ...makeCard(0, 200000), sessionId: null };
-    cardStore.getCard.mockReturnValue(card);
-    sessionStore.getSession.mockReturnValue(undefined);
-    let echoSeq = 0;
-    sessionStore.getUserEchoSeq.mockImplementation(() => echoSeq);
-    // The server acks agent:send before it submits the prompt, so the send
-    // promise resolving does not end the spinner.
-    sessionStore.sendMessage.mockResolvedValue(undefined);
-
-    const element = (thr: number) => (
-      <SessionView cardId={1011} sessionId={null} model="gpt-5.5" providerID="chatgpt" summarizeThreshold={thr} />
+  it('shows the spinner on submit and clears it when the server acks', async () => {
+    setDefaultState({
+      card: { sessionId: null },
+      session: undefined,
+    });
+    let ack: () => void = () => {};
+    sessionStore.sendMessage.mockReturnValue(
+      new Promise<void>((resolve) => {
+        ack = resolve;
+      }),
     );
-    const { container, rerender } = render(element(0.7));
+
+    const { container } = render(
+      <SessionView cardId={1011} sessionId={null} model="gpt-5.5" providerID="chatgpt" summarizeThreshold={0.7} />,
+    );
     const sendBtn = () => container.querySelector('form button[type="submit"]') as HTMLButtonElement;
     const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>('Enter a prompt to start a session...');
-
-    expect(sendBtn().querySelector('.lucide-send')).not.toBeNull();
 
     fireEvent.change(textarea, { target: { value: 'Run the ferris wheel' } });
     fireEvent.keyDown(textarea, { key: 'Enter' });
@@ -609,43 +616,54 @@ describe('SessionView prompt submission', () => {
     await waitFor(() => expect(sessionStore.sendMessage).toHaveBeenCalledTimes(1));
     expect(sendBtn().querySelector('.lucide-loader-circle')).not.toBeNull();
 
-    // The preemptive card:updated (running-column move, no echo yet) must not
-    // settle a real prompt — the session is still being created.
-    card.updatedAt = '2026-04-27T20:00:00.500Z';
-    rerender(element(0.71));
-    expect(sendBtn().querySelector('.lucide-loader-circle')).not.toBeNull();
-
-    // The server accepts the prompt and broadcasts the user echo.
-    echoSeq = 1;
-    rerender(element(0.72));
+    ack();
     await waitFor(() => expect(sendBtn().querySelector('.lucide-loader-circle')).toBeNull());
     expect(sendBtn().querySelector('.lucide-send')).not.toBeNull();
   });
 
-  it('settles a command-only message on the card update, without an echo', async () => {
-    const card = { ...makeCard(0, 200000), sessionId: null };
-    cardStore.getCard.mockReturnValue(card);
-    sessionStore.getSession.mockReturnValue(undefined);
-    sessionStore.sendMessage.mockResolvedValue(undefined);
-
-    const element = (thr: number) => (
-      <SessionView cardId={1011} sessionId={null} model="gpt-5.5" providerID="chatgpt" summarizeThreshold={thr} />
+  it('spins during image upload and clears on the server ack', async () => {
+    setDefaultState({
+      card: { sessionId: 'session-1' },
+      session: {
+        active: true,
+        status: 'running',
+        transcript: { conversation: [], subagents: new Map(), historyLoaded: true },
+      },
+    });
+    let finishUpload: (refs: Array<{ id: string; name: string; mimeType: string; path: string; size: number }>) => void =
+      () => {};
+    uploadFilesMock.mockReturnValue(
+      new Promise((resolve) => {
+        finishUpload = resolve;
+      }),
     );
-    const { container, rerender } = render(element(0.7));
+    let ack: () => void = () => {};
+    sessionStore.sendMessage.mockReturnValue(
+      new Promise<void>((resolve) => {
+        ack = resolve;
+      }),
+    );
+
+    const { container } = render(
+      <SessionView cardId={1011} sessionId="session-1" model="gpt-5.5" providerID="chatgpt" summarizeThreshold={0.7} />,
+    );
     const sendBtn = () => container.querySelector('form button[type="submit"]') as HTMLButtonElement;
-    const textarea = screen.getByPlaceholderText<HTMLTextAreaElement>('Enter a prompt to start a session...');
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
 
-    fireEvent.change(textarea, { target: { value: '/ready' } });
-    fireEvent.keyDown(textarea, { key: 'Enter' });
+    fireEvent.change(fileInput, {
+      target: { files: [new File(['bytes'], 'shot.png', { type: 'image/png' })] },
+    });
+    fireEvent.click(sendBtn());
 
+    await waitFor(() => expect(uploadFilesMock).toHaveBeenCalledTimes(1));
+    expect(sendBtn().querySelector('.lucide-loader-circle')).not.toBeNull();
+
+    finishUpload([{ id: 'f1', name: 'shot.png', mimeType: 'image/png', path: '/tmp/shot.png', size: 5 }]);
     await waitFor(() => expect(sessionStore.sendMessage).toHaveBeenCalledTimes(1));
     expect(sendBtn().querySelector('.lucide-loader-circle')).not.toBeNull();
 
-    // /ready broadcasts no user echo — the column-move card:updated settles it.
-    card.updatedAt = '2026-04-27T20:00:01.000Z';
-    rerender(element(0.8));
+    ack();
     await waitFor(() => expect(sendBtn().querySelector('.lucide-loader-circle')).toBeNull());
-    expect(sendBtn().querySelector('.lucide-send')).not.toBeNull();
   });
 
   it('focuses the prompt textarea when promptFocusSeq changes', async () => {

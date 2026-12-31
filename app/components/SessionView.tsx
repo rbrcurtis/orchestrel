@@ -120,7 +120,6 @@ export const SessionView = observer(function SessionView({
   const [dismissedError, setDismissedError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
   const [sendPending, setSendPending] = useState(false);
-  const pendingBaseline = useRef<{ echoSeq: number; cardUpdatedAt: string | null; prompt: boolean } | null>(null);
   const prevConvLen = useRef(0);
   const [compacted, setCompacted] = useState(false);
   const [showScrollBtn, setShowScrollBtn] = useState(false);
@@ -132,7 +131,7 @@ export const SessionView = observer(function SessionView({
   const mouseDownPos = useRef<{ x: number; y: number } | null>(null);
 
   const isStreaming = sessionActive || isStarting;
-  const sendButtonBusy = sendPending || isStarting || sessionStore.isDataPending(cardId);
+  const sendButtonBusy = sendPending || isStarting;
 
   useEffect(() => {
     sessionStore.addViewer(cardId);
@@ -194,7 +193,6 @@ export const SessionView = observer(function SessionView({
     setDismissedError(null);
     setIsStarting(false);
     setSendPending(false);
-    pendingBaseline.current = null;
     setCompacted(false);
     prevConvLen.current = 0;
     setEditingInitialPrompt(false);
@@ -268,8 +266,6 @@ export const SessionView = observer(function SessionView({
       }
       pendingRewind.current = null;
     }
-    const { text, action } = parseAppCommands(message);
-    const prompt = action !== 'delete' && action !== 'sleep' && (text.trim().length > 0 || (files?.length ?? 0) > 0);
     if (editingInitialPrompt) {
       setSendPending(true);
       try {
@@ -280,44 +276,18 @@ export const SessionView = observer(function SessionView({
         return false;
       }
     }
-    pendingBaseline.current = {
-      echoSeq: sessionStore.getUserEchoSeq(cardId),
-      cardUpdatedAt: cardStore.getCard(cardId)?.updatedAt ?? null,
-      prompt,
-    };
     setSendPending(true);
     try {
       await sessionStore.sendMessage(cardId, message, files);
       setEditingInitialPrompt(false);
+      setSendPending(false);
       return true;
     } catch (err) {
       setSendError(err instanceof Error ? err.message : String(err));
-      pendingBaseline.current = null;
       setSendPending(false);
       return false;
     }
   }
-
-  const cardUpdatedAt = card?.updatedAt ?? null;
-  const echoSeq = sessionStore.getUserEchoSeq(cardId);
-  useEffect(() => {
-    const b = pendingBaseline.current;
-    if (!sendPending || b === null) return;
-    const arrived =
-      notification != null ||
-      (b.cardUpdatedAt !== null && cardUpdatedAt === null) ||
-      (b.prompt ? echoSeq > b.echoSeq : cardUpdatedAt !== b.cardUpdatedAt);
-    if (arrived) {
-      pendingBaseline.current = null;
-      setSendPending(false);
-    }
-  }, [sendPending, echoSeq, cardUpdatedAt, notification]);
-
-  useEffect(() => {
-    if (!sendPending) return;
-    const id = setTimeout(() => setSendPending(false), 15_000);
-    return () => clearTimeout(id);
-  }, [sendPending]);
 
   function handleStop() {
     sessionStore.stopSession(cardId);
@@ -595,6 +565,7 @@ function PromptInput({
   });
   const [files, setFiles] = useState<File[]>([]);
   const [fileErrors, setFileErrors] = useState<string[]>([]);
+  const [submitting, setSubmitting] = useState(false);
   const localRef = useRef<HTMLTextAreaElement>(null);
   const ref = textareaRef ?? localRef;
   const textRef = useRef(text);
@@ -651,6 +622,7 @@ function PromptInput({
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitting) return;
     const trimmed = text.trim();
     if (!trimmed && files.length === 0) return;
 
@@ -659,29 +631,34 @@ function PromptInput({
     const draft = files.length === 0 ? text : '';
     if (draft) updateText('');
 
-    let sent = false;
-    if (files.length > 0) {
-      try {
-        const refs = await uploadFiles(files);
-        sent = await onSend(trimmed || 'Please review the attached files.', refs);
-      } catch {
-        setFileErrors(['Failed to upload files']);
+    setSubmitting(true);
+    try {
+      let sent = false;
+      if (files.length > 0) {
+        try {
+          const refs = await uploadFiles(files);
+          sent = await onSend(trimmed || 'Please review the attached files.', refs);
+        } catch {
+          setFileErrors(['Failed to upload files']);
+          return;
+        }
+      } else {
+        sent = await onSend(trimmed);
+      }
+      if (!sent) {
+        if (draft && !textRef.current) updateText(draft);
         return;
       }
-    } else {
-      sent = await onSend(trimmed);
+      updateText('');
+      setFiles([]);
+      onPromptSent?.();
+      if (parseAppCommands(trimmed).action === 'sleep') {
+        window.dispatchEvent(new CustomEvent('orchestrel:card-slept', { detail: { cardId } }));
+      }
+      if (!keepFocusAfterSend) ref.current?.blur();
+    } finally {
+      setSubmitting(false);
     }
-    if (!sent) {
-      if (draft && !textRef.current) updateText(draft);
-      return;
-    }
-    updateText('');
-    setFiles([]);
-    onPromptSent?.();
-    if (parseAppCommands(trimmed).action === 'sleep') {
-      window.dispatchEvent(new CustomEvent('orchestrel:card-slept', { detail: { cardId } }));
-    }
-    if (!keepFocusAfterSend) ref.current?.blur();
   }
 
   function handleKeyDown(e: React.KeyboardEvent) {
@@ -739,7 +716,8 @@ function PromptInput({
     };
   }, [wsClient]);
 
-  const disabled = isPending || busy || (!text.trim() && files.length === 0);
+  const showSpinner = busy || submitting;
+  const disabled = isPending || busy || submitting || (!text.trim() && files.length === 0);
 
   return (
     <form onSubmit={handleSubmit} className="shrink-0 border-t border-border bg-muted px-3 py-2">
@@ -786,7 +764,7 @@ function PromptInput({
             <div className="flex shrink-0 flex-col items-center justify-end gap-1.5">
               <ContextGauge percent={contextPercent} compacted={compacted} onCompact={onCompact} />
               <Button type="submit" disabled={disabled} className="size-[50px] p-0 sm:size-[34px]">
-                {busy ? (
+                {showSpinner ? (
                   <Loader2 className="size-5 sm:size-4 animate-spin" />
                 ) : (
                   <Send className="size-5 sm:size-4" />

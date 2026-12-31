@@ -20,22 +20,19 @@ export async function handleAgentSend(
   console.log(`[session:${cardId}] agent:send, len=${message.length}`);
 
   try {
-    callback({});
-
-    // Sending a prompt must also (re)join this socket to the card room. The send
-    // path isn't room-gated but the receive path is, so without this a socket
-    // that reconnected and lost its room membership would prompt the agent yet
-    // never see the streamed reply — the card looks hung.
     busRoomBridge.joinCard(socket, cardId);
 
     if (isCompactCommand(message)) {
       await compactCardSession(cardId);
+      callback({});
       return;
     }
 
     await submitCardPrompt(cardId, message, files, socket.data.identity);
+    callback({});
   } catch (err) {
     console.error(`[session:${cardId}] agent:send error:`, err instanceof Error ? err.message : String(err));
+    callback({ error: err instanceof Error ? err.message : String(err) });
   }
 }
 
